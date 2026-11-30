@@ -982,6 +982,14 @@ void InputMapper::UpdateTempDItoGI()
 bool InputMapper::DeviceToGame( const DeviceInput &DeviceI, GameInput& GameI ) const
 {
 	GameI = g_tempDItoGI[DeviceI];
+#if defined(ANDROID)
+	/* A hidden default: Android's Back always goes back, unless the user has
+	 * mapped it to something else.  It isn't listed as a mapping, so it
+	 * can't be lost by remapping, and nothing is saved for it. */
+	if( GameI.controller == GameController_Invalid &&
+		DeviceI.device == DEVICE_KEYBOARD && DeviceI.button == InputHandler_Android::BACK_KEY )
+		GameI = GameInput( GameController_1, GAME_BUTTON_BACK );
+#endif
 	return GameI.controller != GameController_Invalid;
 }
 

@@ -80,8 +80,7 @@ namespace
 		case AKEYCODE_DPAD_CENTER:	return KEY_ENTER;
 		case AKEYCODE_BREAK:		return KEY_PAUSE;
 		case AKEYCODE_ESCAPE:		return KEY_ESC;
-		// The system back button/gesture is StepMania's "back".
-		case AKEYCODE_BACK:		return KEY_ESC;
+		case AKEYCODE_BACK:		return InputHandler_Android::BACK_KEY;
 		case AKEYCODE_CTRL_LEFT:	return KEY_LCTRL;
 		case AKEYCODE_CTRL_RIGHT:	return KEY_RCTRL;
 		case AKEYCODE_SHIFT_LEFT:	return KEY_LSHIFT;
@@ -318,6 +317,8 @@ InputDeviceState InputHandler_Android::GetInputDeviceState( InputDevice id )
 
 RString InputHandler_Android::GetDeviceSpecificInputString( const DeviceInput &di )
 {
+	if( di.device == DEVICE_KEYBOARD && di.button == BACK_KEY )
+		return "Android Back";
 	if( di.device >= DEVICE_JOY1 && di.device <= DEVICE_JOY32 )
 	{
 		/* Name buttons the way Android (and the controller) labels them. */

@@ -4,6 +4,7 @@
 #include "InputHandler.h"
 #include "RageTimer.h"
 
+#include <android/keycodes.h>
 #include <map>
 #include <vector>
 
@@ -31,6 +32,12 @@ public:
 	/* Whether a JOY device has Android's standard gamepad layout; InputMapper
 	 * gives those a default mapping when no device-specific one matches. */
 	static bool IsStandardGamepad( InputDevice id );
+
+	/* Android's Back: the back gesture or button, a controller's back/view
+	 * button, Quest's B/Y.  It's its own keyboard button (where unknown keys
+	 * go, by keycode), so remapping Escape doesn't take it along, and
+	 * InputMapper treats it as Back unless the user maps it to something. */
+	static constexpr DeviceButton BACK_KEY = DeviceButton( KEY_OTHER_0 + AKEYCODE_BACK );
 
 private:
 	static bool OnInputEvent( const AInputEvent *pEvent );
