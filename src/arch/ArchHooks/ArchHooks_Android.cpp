@@ -1,6 +1,8 @@
 #include "global.h"
 #include "ArchHooks_Android.h"
 #include "RageFileManager.h"
+#include "RageFileDriverDirect.h"
+#include "RageFileDriverZip.h"
 #include "RageLog.h"
 #include "RageUtil.h"
 #include "RageThreads.h"
@@ -10,6 +12,7 @@
 #include <android/native_window.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
+#include <cstring>
 #include <ctime>
 
 #if defined(HAVE_FFMPEG)
@@ -27,6 +30,30 @@ static const char *const g_asUserFolders[] =
 	"CDTitles", "Characters", "Courses", "Downloads", "Logs", "NoteSkins",
 	"Packages", "Save", "Screenshots", "Songs", "RandomMovies", "Themes",
 };
+
+/* "apk" mounts: the game data is stored under assets/ in the APK, which is a
+ * zip. Files the build stores uncompressed (all of them, normally) are read
+ * straight from the APK at their offset; compressed ones, e.g. from an APK
+ * repacked by hand, still work through RageFileDriverZip's inflater. */
+static struct FileDriverEntry_APK: public FileDriverEntry
+{
+	FileDriverEntry_APK(): FileDriverEntry( "APK" ) { }
+	RageFileDriver *Create( const RString &sApkPath ) const
+	{
+		RageFileDriverZip *pZip = new RageFileDriverZip;
+		int iErr = 0;
+		RageFileBasic *pFile = OpenOSFileForReading( sApkPath, iErr );
+		if( pFile == nullptr )
+		{
+			LOG->Warn( "Couldn't open %s: %s", sApkPath.c_str(), strerror(iErr) );
+			return pZip; // mounts as empty
+		}
+		pZip->DeleteFileWhenFinished();
+		pZip->SetPathPrefix( "assets/" );
+		pZip->Load( pFile );
+		return pZip;
+	}
+} const g_RegisterApkDriver;
 
 void ArchHooks_Android::Init()
 {
@@ -48,7 +75,7 @@ void ArchHooks_Android::DumpDebugInfo()
 		GetSystemProperty("ro.product.model").c_str(), GetSystemProperty("ro.product.cpu.abi").c_str() );
 	LOG->Info( "OS: Android %s (API %d)", GetSystemProperty("ro.build.version.release").c_str(),
 		android_get_device_api_level() );
-	LOG->Info( "Game data: %s", AndroidGlue::GetGameDataPath().c_str() );
+	LOG->Info( "Game data: %s (assets/)", AndroidGlue::GetApkPath().c_str() );
 	LOG->Info( "User data: %s", AndroidGlue::GetUserDataPath().c_str() );
 #if defined(HAVE_FFMPEG)
 	LOG->Info( "libavcodec: %#x (%u)", avcodec_version(), avcodec_version() );
@@ -105,8 +132,8 @@ RString ArchHooks::GetPreferredLanguage()
 
 void ArchHooks::MountInitialFilesystems( const RString & /* sDirOfExecutable */ )
 {
-	/* Themes, NoteSkins, Data etc. unpacked from the APK by the launcher. */
-	FILEMAN->Mount( "dirro", AndroidGlue::GetGameDataPath(), "/" );
+	/* Themes, NoteSkins, Data etc., read in place from the APK's assets. */
+	FILEMAN->Mount( "apk", AndroidGlue::GetApkPath(), "/" );
 }
 
 void ArchHooks::MountUserFilesystems( const RString & /* sDirOfExecutable */ )

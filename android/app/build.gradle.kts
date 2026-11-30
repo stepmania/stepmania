@@ -1,3 +1,6 @@
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
 }
@@ -78,9 +81,14 @@ android {
     }
 
     androidResources {
-        // The game data archive is extracted on first launch; storing it
-        // uncompressed in the APK avoids compressing it twice.
-        noCompress += "zip"
+        // The game reads its data straight out of the APK (an "apk" mount in
+        // ArchHooks_Android), so store everything uncompressed: seeking in a
+        // stored file is just a seek, where a deflated one must be re-inflated.
+        // An empty extension matches every file.
+        noCompress += ""
+        // The default pattern also drops "<dir>_*", which would lose
+        // Themes/_fallback and the noteskins' "_..." files.
+        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
 
     if (!buildNative) {
@@ -93,30 +101,50 @@ android {
     }
 }
 
-// Themes, NoteSkins, Data, etc. are packed into one archive in the APK's
-// assets; the launcher unpacks it into private storage (see GameData.java).
+// Themes, NoteSkins, Data, etc. go into the APK's assets as they are laid out
+// in the source tree; the game mounts assets/ as its read-only base.
 val gameDataDirs = listOf(
     "Announcers", "BGAnimations", "BackgroundEffects", "BackgroundTransitions",
     "Characters", "Courses", "Data", "NoteSkins", "Scripts", "Songs", "Themes",
 )
 
-val packGameData = tasks.register<Zip>("packGameData") {
-    description = "Packs StepMania's game data into an APK asset."
-    archiveFileName.set("gamedata.zip")
-    destinationDirectory.set(layout.buildDirectory.dir("generated/smGameData"))
+val stageGameData = tasks.register<Sync>("stageGameData") {
+    description = "Copies StepMania's game data into a generated assets folder."
     from(smRoot) {
         gameDataDirs.forEach { include("$it/**") }
         exclude("**/.DS_Store", "**/Thumbs.db", "**/desktop.ini")
     }
-    isPreserveFileTimestamps = false
-    isReproducibleFileOrder = true
+    into(layout.buildDirectory.dir("generated/smAssets"))
+    includeEmptyDirs = false
 }
 
-android.sourceSets.getByName("main").assets.srcDir(packGameData.flatMap { it.destinationDirectory })
+android.sourceSets.getByName("main").assets.srcDir(stageGameData)
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
-    dependsOn(packGameData)
+    dependsOn(stageGameData)
 }
 // Lint scans asset sources too.
 tasks.matching { it.name.startsWith("lintVital") || it.name.contains("Lint") }.configureEach {
-    mustRunAfter(packGameData)
+    mustRunAfter(stageGameData)
+}
+
+// The game seeks around in its data as if it were plain files, so make sure
+// packaging kept every asset stored (uncompressed) and kept the "_" names.
+tasks.matching { it.name.matches(Regex("package(Debug|Release)")) }.configureEach {
+    val apks = outputs.files.asFileTree.matching { include("*.apk") }
+    doLast {
+        apks.files.forEach { apk ->
+            ZipFile(apk).use { zip ->
+                val assets = zip.entries().asSequence()
+                    .filter { it.name.startsWith("assets/") && !it.isDirectory }.toList()
+                val deflated = assets.filter { it.method != ZipEntry.STORED }
+                check(deflated.isEmpty()) {
+                    "${apk.name}: ${deflated.size} game data files are compressed, e.g. ${deflated.first().name}"
+                }
+                check(zip.getEntry("assets/Themes/_fallback/metrics.ini") != null) {
+                    "${apk.name}: Themes/_fallback is missing from the assets"
+                }
+                logger.lifecycle("${apk.name}: ${assets.size} game data files, all stored uncompressed")
+            }
+        }
+    }
 }

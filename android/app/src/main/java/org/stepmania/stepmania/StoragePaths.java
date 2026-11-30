@@ -2,7 +2,6 @@ package org.stepmania.stepmania;
 
 import android.Manifest;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Environment;
@@ -16,37 +15,26 @@ import java.nio.charset.StandardCharsets;
  * Where StepMania keeps its files.
  *
  * <ul>
- * <li><b>User data</b> (Songs, Themes, NoteSkins, Save, Logs, ...): a "StepMania" folder at the
- * top of shared storage, i.e. /sdcard/StepMania, so songs can be copied in over USB or with a
- * file manager and survive reinstalling. Android 11+ requires "All files access" for that; if
- * the user declines, the app-specific folder (Android/data/&lt;package&gt;/files) is used.</li>
- * <li><b>Game data</b> (the bundled themes, noteskins and Data): unpacked from the APK into
- * private storage and mounted read-only underneath the user data.</li>
+ * <li><b>User data</b> (Songs, Themes, NoteSkins, Save, Logs, ...): always a "StepMania" folder
+ * at the top of shared storage, i.e. /sdcard/StepMania, so songs can be copied in over USB or
+ * with a file manager and survive reinstalling. Android 11+ requires "All files access" for
+ * that; {@link LauncherActivity} won't start the game without it.</li>
+ * <li><b>Game data</b> (the bundled themes, noteskins and Data): read straight from the APK's
+ * assets, mounted read-only underneath the user data.</li>
  * <li><b>Cache</b>: the song cache, in the app's cache directory.</li>
  * </ul>
  */
 final class StoragePaths {
     static final String FOLDER_NAME = "StepMania";
 
-    private static final String PREFS = "stepmania";
-    private static final String KEY_STORAGE_MODE = "storage_mode";
-    static final String MODE_SHARED = "shared";
-    static final String MODE_PRIVATE = "private";
-
     private StoragePaths() {}
 
-    /** The designated folder on shared storage: /sdcard/StepMania. */
-    static File sharedFolder() {
+    /** The user data folder: /sdcard/StepMania. */
+    static File userDataDir() {
         return new File(Environment.getExternalStorageDirectory(), FOLDER_NAME);
     }
 
-    /** Fallback: app-specific external storage, needing no permission. */
-    static File privateFolder(Context context) {
-        File dir = context.getExternalFilesDir(null);
-        return dir != null ? dir : new File(context.getFilesDir(), "user");
-    }
-
-    static boolean hasSharedStorageAccess(Context context) {
+    static boolean hasStorageAccess(Context context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return Environment.isExternalStorageManager();
         }
@@ -54,41 +42,41 @@ final class StoragePaths {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-    /** The user's choice, or null if they haven't been asked yet. */
-    static String getStorageMode(Context context) {
-        return prefs(context).getString(KEY_STORAGE_MODE, null);
+    /** Creates the user data folder if needed; false if it isn't usable. */
+    static boolean prepareUserDataDir() {
+        File dir = userDataDir();
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            return false;
+        }
+        writeReadme(dir);
+        return dir.canWrite();
     }
 
-    static void setStorageMode(Context context, String mode) {
-        prefs(context).edit().putString(KEY_STORAGE_MODE, mode).apply();
-    }
-
-    static File userDataDir(Context context) {
-        if (!MODE_PRIVATE.equals(getStorageMode(context)) && hasSharedStorageAccess(context)) {
-            File shared = sharedFolder();
-            if (shared.isDirectory() || shared.mkdirs()) {
-                writeReadme(shared);
-                return shared;
+    /** Older builds unpacked the game data here; it's read from the APK now. */
+    static void deleteUnpackedGameData(Context context) {
+        File[] old = { new File(context.getFilesDir(), "gamedata"),
+                new File(context.getFilesDir(), "gamedata.tmp") };
+        for (File f : old) {
+            if (f.exists()) {
+                new Thread(() -> deleteRecursively(f), "DeleteOldGameData").start();
             }
         }
-        File dir = privateFolder(context);
-        dir.mkdirs();
-        writeReadme(dir);
-        return dir;
     }
 
-    static File gameDataDir(Context context) {
-        return new File(context.getFilesDir(), "gamedata");
+    private static void deleteRecursively(File f) {
+        File[] children = f.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteRecursively(child);
+            }
+        }
+        f.delete();
     }
 
     static File cacheDir(Context context) {
         File dir = new File(context.getCacheDir(), FOLDER_NAME);
         dir.mkdirs();
         return dir;
-    }
-
-    private static SharedPreferences prefs(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
     private static void writeReadme(File dir) {

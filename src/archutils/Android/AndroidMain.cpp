@@ -52,11 +52,11 @@ void android_main( android_app *pApp )
 	RedirectStdioToLogcat();
 	AndroidGlue::Init( pApp );
 
-	/* The activity bounces to the launcher if the game data needs unpacking;
-	 * just let this thread end quietly (exiting would kill the launcher). */
-	if( !AndroidGlue::CallActivityBoolMethod("isGameDataReady") )
+	/* Without storage access the activity bounces to the launcher, which
+	 * explains; let this thread end quietly (exiting would kill the launcher). */
+	if( !AndroidGlue::CallActivityBoolMethod("isStorageReady") )
 	{
-		__android_log_print( ANDROID_LOG_INFO, LOG_TAG, "Game data not ready; not starting" );
+		__android_log_print( ANDROID_LOG_INFO, LOG_TAG, "No storage access; not starting" );
 		while( !AndroidGlue::IsDestroyRequested() )
 		{
 			AndroidGlue::PumpEvents( false );
@@ -65,12 +65,14 @@ void android_main( android_app *pApp )
 		return;
 	}
 
-	const std::string sGameData = AndroidGlue::GetGameDataPath();
-	__android_log_print( ANDROID_LOG_INFO, LOG_TAG, "Game data: %s", sGameData.c_str() );
+	/* The game data is read in place from the APK (see ArchHooks_Android). */
+	const std::string sApk = AndroidGlue::GetApkPath();
+	__android_log_print( ANDROID_LOG_INFO, LOG_TAG, "Game data: %s", sApk.c_str() );
 	__android_log_print( ANDROID_LOG_INFO, LOG_TAG, "User data: %s", AndroidGlue::GetUserDataPath().c_str() );
-	if( sGameData.empty() || chdir(sGameData.c_str()) != 0 )
+	const std::string sApkDir = sApk.substr( 0, sApk.rfind('/') );
+	if( sApk.empty() || access(sApk.c_str(), R_OK) != 0 || chdir(sApkDir.c_str()) != 0 )
 	{
-		__android_log_print( ANDROID_LOG_FATAL, LOG_TAG, "Game data directory is missing" );
+		__android_log_print( ANDROID_LOG_FATAL, LOG_TAG, "Can't read the APK" );
 		AndroidGlue::Finish();
 		_exit( 1 );
 	}
@@ -81,7 +83,7 @@ void android_main( android_app *pApp )
 		_exit( 0 );
 
 	/* RageFileManager derives the program directory from argv[0]. */
-	std::string sArgv0 = sGameData + "/stepmania";
+	std::string sArgv0 = sApkDir + "/stepmania";
 	char *argv[] = { &sArgv0[0], nullptr };
 	int iRet = sm_main( 1, argv );
 	__android_log_print( ANDROID_LOG_INFO, LOG_TAG, "sm_main returned %d", iRet );

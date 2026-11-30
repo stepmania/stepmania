@@ -78,7 +78,7 @@ namespace AndroidGlue
 	bool CallActivityBoolMethod( const char *szMethod );
 
 	/* Paths prepared by the Java launcher. */
-	std::string GetGameDataPath();	// read-only game data unpacked from the APK
+	std::string GetApkPath();	// the base APK; game data is under assets/
 	std::string GetUserDataPath();	// writable, user visible (/sdcard/StepMania)
 
 	/* Input device queries, answered by android.view.InputDevice. */

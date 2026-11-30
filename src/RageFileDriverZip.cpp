@@ -154,6 +154,13 @@ bool RageFileDriverZip::ParseZipfile()
 		if( got == 0 ) /* skip */
 			continue;
 
+		if( !m_sPrefix.empty() )
+		{
+			if( info.m_sName.compare(0, m_sPrefix.size(), m_sPrefix) != 0 || info.m_sName.size() == m_sPrefix.size() )
+				continue;
+			info.m_sName.erase( 0, m_sPrefix.size() );
+		}
+
 		FileInfo *pInfo = new FileInfo( info );
 		m_pFiles.push_back( pInfo );
 		FDB->AddFile( "/" + pInfo->m_sName, pInfo->m_iUncompressedSize, pInfo->m_iCRC32, pInfo );

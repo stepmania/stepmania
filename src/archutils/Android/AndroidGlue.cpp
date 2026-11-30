@@ -250,9 +250,9 @@ bool AndroidGlue::CallActivityBoolMethod( const char *szMethod )
 	return b;
 }
 
-std::string AndroidGlue::GetGameDataPath()
+std::string AndroidGlue::GetApkPath()
 {
-	return CallActivityStringMethod( "getGameDataPath" );
+	return CallActivityStringMethod( "getApkPath" );
 }
 
 std::string AndroidGlue::GetUserDataPath()

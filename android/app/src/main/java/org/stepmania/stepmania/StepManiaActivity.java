@@ -27,25 +27,26 @@ import java.util.Locale;
 public class StepManiaActivity extends NativeActivity {
     private static final String TAG = "StepMania";
 
-    private String mGameDataPath;
+    private String mApkPath;
     private String mUserDataPath;
     private String mCachePath;
-    private boolean mGameDataReady;
+    private boolean mStorageReady;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         // Resolve paths before the native thread starts asking for them.
-        mGameDataPath = StoragePaths.gameDataDir(this).getAbsolutePath();
-        mUserDataPath = StoragePaths.userDataDir(this).getAbsolutePath();
+        // The game data is read straight out of the APK's assets.
+        mApkPath = getApplicationInfo().sourceDir;
+        mUserDataPath = StoragePaths.userDataDir().getAbsolutePath();
         mCachePath = StoragePaths.cacheDir(this).getAbsolutePath();
 
-        // Restored from Recents after an update, before the launcher has
-        // unpacked the new game data: let the launcher do that first.
-        mGameDataReady = GameData.isCurrent(this);
+        // Restored from Recents after storage access was revoked: let the
+        // launcher explain. The native thread checks isStorageReady().
+        mStorageReady = StoragePaths.hasStorageAccess(this);
 
         super.onCreate(savedInstanceState);
 
-        if (!mGameDataReady) {
+        if (!mStorageReady) {
             startActivity(new Intent(this, LauncherActivity.class));
             finish();
             return;
@@ -91,12 +92,12 @@ public class StepManiaActivity extends NativeActivity {
 
     // ---- Called from native code ------------------------------------------------------------
 
-    public boolean isGameDataReady() {
-        return mGameDataReady;
+    public boolean isStorageReady() {
+        return mStorageReady;
     }
 
-    public String getGameDataPath() {
-        return mGameDataPath;
+    public String getApkPath() {
+        return mApkPath;
     }
 
     public String getUserDataPath() {

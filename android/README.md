@@ -33,14 +33,17 @@ followed by `git -C extern/ffmpeg rm -r --cached -q . && git -C extern/ffmpeg re
 
 * **User data**: `/sdcard/StepMania/` (`Songs`, `Courses`, `Themes`,
   `NoteSkins`, `Packages`, `Save`, `Logs`, `Screenshots`, ...). Add songs as
-  `Songs/<Pack>/<Song>/` over USB or with a file manager. On first launch
-  the app asks for "All files access", which Android 11+ requires for a folder
-  outside `Android/data`. If that's declined, the app-specific folder
-  `Android/data/org.stepmania.stepmania/files/` is used instead.
-* **Game data**: the bundled `Themes`, `NoteSkins`, `Data`, etc. are packed into
-  the APK as `assets/gamedata.zip` and unpacked to private storage on first
-  launch (and after each update). The user data folder is mounted on top of
-  it, like `~/.stepmania-5.1` on Linux.
+  `Songs/<Pack>/<Song>/` over USB or with a file manager. This needs "All
+  files access" on Android 11+ (the storage permission on older versions). The
+  game doesn't start without it: each launch explains why it's needed and
+  offers a button to grant it.
+* **Game data**: the bundled `Themes`, `NoteSkins`, `Data`, etc. are stored
+  uncompressed under `assets/` in the APK and read from there in place (an
+  `apk` mount, see `ArchHooks_Android.cpp`); nothing is unpacked. The build
+  checks that every asset is stored uncompressed, though compressed ones (from
+  a hand-repacked APK) still work, just slower to seek. The user data folder is
+  mounted on top, like `~/.stepmania-5.1` on Linux, so a file there overrides
+  the bundled one of the same name.
 * **Song cache**: the app's cache directory.
 
 ## Input
@@ -93,7 +96,7 @@ like most USB dance pads.
 | Movies (decoding thread, MediaCodec, YUV shader) | `src/arch/MovieTexture/MovieTexture_FFMpeg.*`, `MovieTexture_Generic.*` |
 | Paths, filesystem mounts | `src/arch/ArchHooks/ArchHooks_Android.*` |
 | Renderer (OpenGL ES 2.0, shader-emulated fixed function) | `src/RageDisplay_GLES2.*` |
-| Launcher, storage permission, data unpacking | `android/app/src/main/java/` |
+| Launcher, storage permission | `android/app/src/main/java/` |
 
 ### Display
 
