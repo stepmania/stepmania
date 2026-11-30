@@ -1,0 +1,5 @@
+# Keep the wrapper scripts runnable regardless of core.autocrlf: a CRLF
+# gradlew fails on Linux/macOS with "/bin/sh^M: bad interpreter".
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary
