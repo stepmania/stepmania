@@ -5,18 +5,26 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.PopupWindow;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
 
@@ -31,6 +39,13 @@ public class StepManiaActivity extends NativeActivity {
     private String mUserDataPath;
     private String mCachePath;
     private boolean mStorageReady;
+
+    // Loading screen: a window over the game's surface, drawn by the UI thread, so it shows
+    // (and the app stays responsive) while the game thread loads songs.
+    private PopupWindow mLoadingWindow;
+    private TextView mLoadingText;
+    private ProgressBar mLoadingProgress;
+    private volatile boolean mLoadingDone;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -60,6 +75,68 @@ public class StepManiaActivity extends NativeActivity {
             window.setAttributes(lp);
         }
         hideSystemBars();
+
+        createLoadingScreen();
+        // The popup needs the window attached; post() runs once it is.
+        window.getDecorView().post(this::showLoadingScreen);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (mLoadingWindow != null) {
+            mLoadingWindow.dismiss();
+        }
+        super.onDestroy();
+    }
+
+    private void createLoadingScreen() {
+        float density = getResources().getDisplayMetrics().density;
+        int pad = (int) (32 * density);
+
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setGravity(Gravity.CENTER);
+        layout.setBackgroundColor(Color.BLACK);
+        layout.setPadding(pad, pad, pad, pad);
+
+        TextView title = new TextView(this);
+        title.setText("StepMania");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(32);
+        title.setGravity(Gravity.CENTER);
+        layout.addView(title);
+
+        mLoadingText = new TextView(this);
+        mLoadingText.setText("Loading…");
+        mLoadingText.setTextColor(Color.LTGRAY);
+        mLoadingText.setGravity(Gravity.CENTER);
+        mLoadingText.setMaxLines(3);
+        mLoadingText.setPadding(0, pad / 2, 0, pad / 2);
+        layout.addView(mLoadingText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mLoadingProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        mLoadingProgress.setIndeterminate(true);
+        layout.addView(mLoadingProgress, new LinearLayout.LayoutParams(
+                (int) (320 * density), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Not focusable or touchable: input still goes to the game's window.
+        mLoadingWindow = new PopupWindow(layout,
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, false);
+        mLoadingWindow.setTouchable(false);
+        mLoadingWindow.setClippingEnabled(false);
+        mLoadingWindow.setAnimationStyle(0);
+    }
+
+    private void showLoadingScreen() {
+        if (mLoadingDone || isFinishing() || isDestroyed()) {
+            return;
+        }
+        try {
+            mLoadingWindow.showAtLocation(getWindow().getDecorView(), Gravity.FILL, 0, 0);
+        } catch (WindowManager.BadTokenException e) {
+            Log.w(TAG, "Couldn't show the loading screen", e);
+        }
     }
 
     @Override
@@ -91,6 +168,33 @@ public class StepManiaActivity extends NativeActivity {
     }
 
     // ---- Called from native code ------------------------------------------------------------
+
+    /** Loading progress, as text and done/total (total <= 0 when unknown). UTF-8 bytes: song
+     *  names needn't be valid modified UTF-8, which JNI's NewStringUTF insists on. */
+    public void setLoadingStatus(byte[] text, int progress, int total) {
+        String status = new String(text, StandardCharsets.UTF_8);
+        runOnUiThread(() -> {
+            if (mLoadingDone) {
+                return;
+            }
+            if (!status.isEmpty()) {
+                mLoadingText.setText(status);
+            }
+            if (total > 0) {
+                mLoadingProgress.setIndeterminate(false);
+                mLoadingProgress.setMax(total);
+                mLoadingProgress.setProgress(progress);
+            } else {
+                mLoadingProgress.setIndeterminate(true);
+            }
+        });
+    }
+
+    /** The game has drawn its first frame. */
+    public void hideLoadingScreen() {
+        mLoadingDone = true;
+        runOnUiThread(() -> mLoadingWindow.dismiss());
+    }
 
     public boolean isStorageReady() {
         return mStorageReady;

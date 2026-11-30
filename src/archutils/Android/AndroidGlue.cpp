@@ -327,6 +327,31 @@ bool AndroidGlue::IsStandardGamepad( int iDeviceId )
 	return b;
 }
 
+void AndroidGlue::SetLoadingStatus( const std::string &sText, int iProgress, int iTotal )
+{
+	JNIEnv *env = GetEnv();
+	jmethodID id = GetActivityMethod( env, "setLoadingStatus", "([BII)V" );
+	if( id == nullptr )
+		return;
+	/* Bytes, not NewStringUTF: song names needn't be valid modified UTF-8,
+	 * and CheckJNI aborts on those.  Java decodes leniently. */
+	jbyteArray bytes = env->NewByteArray( sText.size() );
+	env->SetByteArrayRegion( bytes, 0, sText.size(), reinterpret_cast<const jbyte*>(sText.data()) );
+	env->CallVoidMethod( GetActivity(), id, bytes, iProgress, iTotal );
+	env->DeleteLocalRef( bytes );
+	CheckException( env );
+}
+
+void AndroidGlue::HideLoadingScreen()
+{
+	JNIEnv *env = GetEnv();
+	jmethodID id = GetActivityMethod( env, "hideLoadingScreen", "()V" );
+	if( id == nullptr )
+		return;
+	env->CallVoidMethod( GetActivity(), id );
+	CheckException( env );
+}
+
 bool AndroidGlue::OpenURL( const std::string &sUrl )
 {
 	JNIEnv *env = GetEnv();

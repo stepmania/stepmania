@@ -273,6 +273,15 @@ void LowLevelWindow_Android::SwapBuffers()
 		{
 			LOG->Warn( "EGL context lost" );
 		}
+		return;
+	}
+
+	/* Something is on screen now, so the Java loading screen can go. */
+	static bool s_bShown = false;
+	if( !s_bShown )
+	{
+		s_bShown = true;
+		AndroidGlue::HideLoadingScreen();
 	}
 }
 

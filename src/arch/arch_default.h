@@ -25,6 +25,7 @@
 #elif defined(ANDROID)
 #include "ArchHooks/ArchHooks_Android.h"
 #include "LowLevelWindow/LowLevelWindow_Android.h"
+#include "LoadingWindow/LoadingWindow_Android.h"
 #define DEFAULT_INPUT_DRIVER_LIST "Android"
 #define DEFAULT_MOVIE_DRIVER_LIST "FFMpeg,Null"
 #define DEFAULT_SOUND_DRIVER_LIST "AAudio,Null"

@@ -88,6 +88,11 @@ namespace AndroidGlue
 	bool IsStandardGamepad( int iDeviceId );
 	std::string DescribeInputDevice( int iDeviceId );	// vendor/product/sources, for logs
 
+	/* The Java loading screen shown over the game window until the
+	 * renderer draws: a status line, and progress (iTotal <= 0: unknown). */
+	void SetLoadingStatus( const std::string &sText, int iProgress, int iTotal );
+	void HideLoadingScreen();
+
 	bool OpenURL( const std::string &sUrl );
 	std::string GetClipboardText();
 	std::string GetPreferredLanguage();

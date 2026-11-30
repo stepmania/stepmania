@@ -9,6 +9,12 @@
 
 LoadingWindow *LoadingWindow::Create()
 {
+#if defined(USE_LOADING_WINDOW_ANDROID)
+	/* Not optional: it keeps Android's events flowing while we load. */
+	LoadingWindow *pAndroid = new LoadingWindow_Android;
+	pAndroid->SetIndeterminate( true );
+	return pAndroid;
+#endif
 	if( !PREFSMAN->m_bShowLoadingWindow )
 		return new LoadingWindow_Null;
 #if defined(UNIX) && !defined(HAVE_GTK)
