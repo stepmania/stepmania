@@ -357,8 +357,14 @@ elseif(LINUX OR BSD)
 
   include("${SM_CMAKE_DIR}/SetupFfmpeg.cmake")
 
-  set(OpenGL_GL_PREFERENCE GLVND)
-  find_package(OpenGL REQUIRED)
+  if(SM_NATIVE_GLES2)
+    find_library(SM_EGL_LIBRARY EGL REQUIRED)
+    find_library(SM_GLESV2_LIBRARY GLESv2 REQUIRED)
+    find_path(SM_GLES2_INCLUDE_DIR GLES2/gl2.h REQUIRED)
+  else()
+    set(OpenGL_GL_PREFERENCE GLVND)
+    find_package(OpenGL REQUIRED)
+  endif()
 
   find_package(Libusb)
   if(NOT LIBUSB_FOUND)

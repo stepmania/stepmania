@@ -30,9 +30,9 @@
 #include "RageSurface_Load.h"
 #include "CommandLineActions.h"
 
-#if defined(ANDROID)
-#define SUPPORT_GLES2
-#elif !defined(SUPPORT_OPENGL) && !defined(SUPPORT_D3D)
+/* SUPPORT_GLES2 comes from the build (WITH_GLES2).  Native OpenGL ES builds
+ * (SM_NATIVE_GLES2: Android, WITH_GLES2_NATIVE) have no desktop OpenGL. */
+#if !defined(SM_NATIVE_GLES2) && !defined(SUPPORT_OPENGL) && !defined(SUPPORT_D3D)
 #define SUPPORT_OPENGL
 #endif
 
@@ -486,9 +486,9 @@ struct VideoCardDefaults
 } const g_VideoCardDefaults[] =
 {
 	// These lines correspond to the struct defined above.
-#if defined(ANDROID)
+#if defined(SM_NATIVE_GLES2)
 	VideoCardDefaults(
-		"OpenGL ES",    // Video card name (Android)
+		"OpenGL ES",    // Video card name (Android, WITH_GLES2_NATIVE)
 		"gles2",        // Available renderers
 		1280,720,       // Default resolution (height is the render height)
 		32,             // Display color
@@ -525,7 +525,7 @@ static RString GetVideoDriverName()
 {
 #if defined(_WIN32)
 	return GetPrimaryVideoDriverName();
-#elif defined(ANDROID)
+#elif defined(SM_NATIVE_GLES2)
 	return "OpenGL ES";
 #else
 	return "OpenGL";

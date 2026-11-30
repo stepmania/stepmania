@@ -15,10 +15,14 @@
 
 #include "arch/LowLevelWindow/LowLevelWindow.h"
 
-#if defined(ANDROID)
+/* Native OpenGL ES builds (SM_NATIVE_GLES2: Android, WITH_GLES2_NATIVE) use
+ * the ES headers and GLSL ES.  Otherwise (WITH_GLES2) this runs on a desktop
+ * OpenGL 2.1+ context through GLEW, keeping to what ES 2.0 offers. */
+#if defined(SM_NATIVE_GLES2)
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #define SM_GLSL_HEADER "#version 100\nprecision highp float;\n"
+#define SM_GLSL_DERIVATIVES_HEADER "#version 100\n#extension GL_OES_standard_derivatives : enable\nprecision highp float;\n"
 /* Desktop-only names used by the format tables below.  ES2 can't upload
  * these formats; SupportsTextureFormat() rules them out. */
 #ifndef GL_COLOR_INDEX
@@ -49,6 +53,8 @@
 #else
 #include <GL/glew.h>
 #define SM_GLSL_HEADER "#version 120\n#define lowp\n#define mediump\n#define highp\n"
+// Desktop GLSL always has dFdx and friends.
+#define SM_GLSL_DERIVATIVES_HEADER SM_GLSL_HEADER
 #endif
 
 #include <cstddef>
@@ -530,7 +536,7 @@ void main()
 	{
 		RString sHeader = SM_GLSL_HEADER;
 		if( g_bStandardDerivatives && sSource.find("dFdx") != RString::npos )
-			sHeader = "#version 100\n#extension GL_OES_standard_derivatives : enable\nprecision highp float;\n";
+			sHeader = SM_GLSL_DERIVATIVES_HEADER;
 		sHeader += "varying vec4 vColor;\nvarying vec4 vTexCoord0;\nvarying vec4 vTexCoord1;\n";
 
 		// The distance field shader declares its own varyings.
@@ -784,7 +790,7 @@ RageDisplay_GLES2::Init( const VideoModeParams &p, bool bAllowUnacceleratedRende
 		}
 	}
 
-#if !defined(ANDROID)
+#if !defined(SM_NATIVE_GLES2)
 	glewExperimental = true;
 	glewInit();
 #endif
@@ -813,7 +819,7 @@ RString RageDisplay_GLES2::TryVideoMode( const VideoModeParams &p, bool &bNewDev
 
 	if (bNewDeviceOut)
 	{
-#if !defined(ANDROID)
+#if !defined(SM_NATIVE_GLES2)
 		// NOTE: This isn't needed in an actual GLES2 context...
 		glewInit();
 #endif
@@ -834,10 +840,14 @@ RString RageDisplay_GLES2::TryVideoMode( const VideoModeParams &p, bool &bNewDev
 		/* Recreate all vertex buffers. */
 		//InvalidateObjects();
 
+#if defined(SM_NATIVE_GLES2)
 		const char *szExtensions = (const char *) glGetString( GL_EXTENSIONS );
 		const char *szVersion = (const char *) glGetString( GL_VERSION );
 		g_bStandardDerivatives = (szExtensions && strstr(szExtensions, "GL_OES_standard_derivatives"))
 			|| (szVersion && strstr(szVersion, "OpenGL ES 3"));
+#else
+		g_bStandardDerivatives = true;
+#endif
 		InitShaders();
 		State::iSerial++;
 	}
@@ -1606,7 +1616,7 @@ RageDisplay_GLES2::SetLineWidth(float fWidth)
 void
 RageDisplay_GLES2::SetPolygonMode(PolygonMode pm)
 {
-#if defined(ANDROID)
+#if defined(SM_NATIVE_GLES2)
 	// No glPolygonMode in OpenGL ES, so no wireframe.
 #else
 	GLenum m;

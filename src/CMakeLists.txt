@@ -127,6 +127,15 @@ target_compile_definitions("${SM_EXE_NAME}" PRIVATE $<$<CONFIG:MinSizeRel>:MINSI
 target_compile_definitions("${SM_EXE_NAME}" PRIVATE
                            $<$<CONFIG:RelWithDebInfo>:RELWITHDEBINFO>)
 
+# Makes "gles2" available in the VideoRenderers preference (see StepMania.cpp).
+if(SM_NATIVE_GLES2 OR WITH_GLES2)
+  target_compile_definitions("${SM_EXE_NAME}" PRIVATE SUPPORT_GLES2)
+endif()
+# A real OpenGL ES API (ES headers, EGL) instead of desktop OpenGL and GLEW.
+if(SM_NATIVE_GLES2)
+  target_compile_definitions("${SM_EXE_NAME}" PRIVATE SM_NATIVE_GLES2)
+endif()
+
 # For Apple Clang, CMAKE_<LANG>_COMPILER_ID will be set to AppleClang instead of Clang.
 if (POLICY CMP0025)
   cmake_policy(SET CMP0025 NEW)
@@ -372,7 +381,7 @@ list(APPEND SMDATA_LINK_LIB "mad"
                             "ogg"
                             "ixwebsocket")
 
-if(NOT ANDROID)
+if(NOT SM_NATIVE_GLES2)
   list(APPEND SMDATA_LINK_LIB "glew")
 endif()
 
@@ -446,9 +455,12 @@ else() # Unix / Linux TODO: Remember to find and locate the zip archive files.
               "${SM_FFMPEG_LIB}/libavutil.a")
 
   list(REMOVE_ITEM SMDATA_LINK_LIB "zlib")
-  list(APPEND SMDATA_LINK_LIB "zlib"
-                              ${CMAKE_DL_LIBS}
-                              "${OPENGL_LIBRARY}")
+  list(APPEND SMDATA_LINK_LIB "zlib" ${CMAKE_DL_LIBS})
+  if(SM_NATIVE_GLES2)
+    list(APPEND SMDATA_LINK_LIB "${SM_EGL_LIBRARY}" "${SM_GLESV2_LIBRARY}")
+  else()
+    list(APPEND SMDATA_LINK_LIB "${OPENGL_LIBRARY}")
+  endif()
 
   if(GTK3_FOUND)
     list(APPEND SMDATA_LINK_LIB "${GTK3_LIBRARIES}")
@@ -492,6 +504,9 @@ target_link_libraries("${SM_EXE_NAME}" ${SMDATA_LINK_LIB})
 
 list(APPEND SM_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
             "${SM_GENERATED_SRC_DIR}")
+if(WITH_GLES2_NATIVE)
+  list(APPEND SM_INCLUDE_DIRS "${SM_GLES2_INCLUDE_DIR}")
+endif()
 
 if(ANDROID)
   if(WITH_FFMPEG)

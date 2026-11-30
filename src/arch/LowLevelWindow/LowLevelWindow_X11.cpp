@@ -9,17 +9,24 @@
 #include "LocalizedString.h"
 #include "RageTimer.h"
 
-#include "RageDisplay_OGL_Helpers.h"
-using namespace RageDisplay_Legacy_Helpers;
 using namespace X11Helper;
 
 #include <cmath>
 #include <cstdint>
 #include <set>
 
+/* Desktop OpenGL uses GLX.  Native OpenGL ES builds (WITH_GLES2_NATIVE, e.g.
+ * Raspberry Pi) create an OpenGL ES 2.0 context on the same window with EGL. */
+#if defined(SM_NATIVE_GLES2)
+#include <EGL/egl.h>
+#include <GLES2/gl2.h>
+#else
+#include "RageDisplay_OGL_Helpers.h"
+using namespace RageDisplay_Legacy_Helpers;
 #include <GL/glxew.h>
 #define GLX_GLXEXT_PROTOTYPES
 #include <GL/glx.h>	// All sorts of stuff...
+#endif
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #include <X11/extensions/Xrandr.h>
@@ -34,8 +41,69 @@ using namespace X11Helper;
 // Display ID for treating the entire X screen as the display
 const std::string ID_XSCREEN = "XSCREEN_RANDR";
 
+#if defined(SM_NATIVE_GLES2)
+static EGLDisplay g_EglDisplay = EGL_NO_DISPLAY;
+static EGLConfig g_EglConfig = nullptr;
+static EGLContext g_EglContext = EGL_NO_CONTEXT;
+static EGLSurface g_EglSurface = EGL_NO_SURFACE;
+
+static bool HaveContext() { return g_EglContext != EGL_NO_CONTEXT; }
+
+/* The surface belongs to the window, so it has to go before the window does. */
+static void DestroyEglContext()
+{
+	if( g_EglDisplay == EGL_NO_DISPLAY )
+		return;
+	eglMakeCurrent( g_EglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT );
+	if( g_EglSurface != EGL_NO_SURFACE )
+		eglDestroySurface( g_EglDisplay, g_EglSurface );
+	if( g_EglContext != EGL_NO_CONTEXT )
+		eglDestroyContext( g_EglDisplay, g_EglContext );
+	g_EglSurface = EGL_NO_SURFACE;
+	g_EglContext = EGL_NO_CONTEXT;
+}
+
+/* Pick an ES 2.0 window config for the depth and return the matching X
+ * visual (XFree it), or nullptr. */
+static XVisualInfo *ChooseEglVisual( int iBpp )
+{
+	const EGLint iRed = iBpp == 32? 8:5, iGreen = iBpp == 32? 8:6, iBlue = iBpp == 32? 8:5;
+	const EGLint aAttribs[] =
+	{
+		EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+		EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+		EGL_RED_SIZE, iRed,
+		EGL_GREEN_SIZE, iGreen,
+		EGL_BLUE_SIZE, iBlue,
+		EGL_DEPTH_SIZE, 16,
+		EGL_NONE
+	};
+	EGLint iConfigs = 0;
+	if( !eglChooseConfig(g_EglDisplay, aAttribs, &g_EglConfig, 1, &iConfigs) || iConfigs == 0 )
+		return nullptr;
+
+	EGLint iVisualID = 0;
+	eglGetConfigAttrib( g_EglDisplay, g_EglConfig, EGL_NATIVE_VISUAL_ID, &iVisualID );
+	XVisualInfo tmpl;
+	int iVisuals = 0;
+	if( iVisualID != 0 )
+	{
+		tmpl.visualid = iVisualID;
+		return XGetVisualInfo( Dpy, VisualIDMask, &tmpl, &iVisuals );
+	}
+
+	// No native visual given: any TrueColor visual of the screen's depth.
+	tmpl.screen = DefaultScreen( Dpy );
+	tmpl.depth = DefaultDepth( Dpy, tmpl.screen );
+	tmpl.c_class = TrueColor;
+	return XGetVisualInfo( Dpy, VisualScreenMask | VisualDepthMask | VisualClassMask, &tmpl, &iVisuals );
+}
+#else
 static GLXContext g_pContext = nullptr;
 static GLXContext g_pBackgroundContext = nullptr;
+
+static bool HaveContext() { return g_pContext != nullptr; }
+#endif
 static Window g_AltWindow = None;
 static bool g_bChangedScreenSize = false;
 static SizeID g_iOldSize = None;
@@ -84,8 +152,18 @@ LowLevelWindow_X11::LowLevelWindow_X11()
 
 	LOG->Info( "Display: %s (screen %i)", DisplayString(Dpy), iScreen );
 	LOG->Info( "X server vendor: %s [%i.%i.%i.%i]", XServerVendor( Dpy ), iMajor, iMinor, iRevision, iPatch );
+#if defined(SM_NATIVE_GLES2)
+	g_EglDisplay = eglGetDisplay( reinterpret_cast<EGLNativeDisplayType>(Dpy) );
+	EGLint iEglMajor = 0, iEglMinor = 0;
+	if( g_EglDisplay == EGL_NO_DISPLAY || !eglInitialize(g_EglDisplay, &iEglMajor, &iEglMinor) )
+		RageException::Throw( "Couldn't initialize EGL (error 0x%x).", eglGetError() );
+	eglBindAPI( EGL_OPENGL_ES_API );
+	LOG->Info( "EGL %i.%i: %s [%s]", iEglMajor, iEglMinor,
+		eglQueryString(g_EglDisplay, EGL_VENDOR), eglQueryString(g_EglDisplay, EGL_VERSION) );
+#else
 	LOG->Info( "Server GLX vendor: %s [%s]", glXQueryServerString( Dpy, iScreen, GLX_VENDOR ), glXQueryServerString( Dpy, iScreen, GLX_VERSION ) );
 	LOG->Info( "Client GLX vendor: %s [%s]", glXGetClientString( Dpy, GLX_VENDOR ), glXGetClientString( Dpy, GLX_VERSION ) );
+#endif
 	m_bWasWindowed = true;
 	g_pScreenConfig = XRRGetScreenInfo( Dpy, RootWindow(Dpy, DefaultScreen(Dpy)) );
 }
@@ -101,6 +179,14 @@ LowLevelWindow_X11::~LowLevelWindow_X11()
 		RestoreOutputConfig();
 		XUngrabKeyboard( Dpy, CurrentTime );
 	}
+#if defined(SM_NATIVE_GLES2)
+	DestroyEglContext();
+	if( g_EglDisplay != EGL_NO_DISPLAY )
+	{
+		eglTerminate( g_EglDisplay );
+		g_EglDisplay = EGL_NO_DISPLAY;
+	}
+#else
 	if( g_pContext )
 	{
 		glXDestroyContext( Dpy, g_pContext );
@@ -111,6 +197,7 @@ LowLevelWindow_X11::~LowLevelWindow_X11()
 		glXDestroyContext( Dpy, g_pBackgroundContext );
 		g_pBackgroundContext = nullptr;
 	}
+#endif
 	XDestroyWindow( Dpy, Win );
 	Win = None;
 	XDestroyWindow( Dpy, g_AltWindow );
@@ -146,7 +233,11 @@ void *LowLevelWindow_X11::GetProcAddress( RString s )
 	// XXX: We should check whether glXGetProcAddress or
 	// glXGetProcAddressARB is available/not nullptr, and go by that,
 	// instead of assuming like this.
+#if defined(SM_NATIVE_GLES2)
+	return (void*) eglGetProcAddress( s.c_str() );
+#else
 	return (void*) glXGetProcAddressARB( (const GLubyte*) s.c_str() );
+#endif
 }
 
 RString LowLevelWindow_X11::TryVideoMode( const VideoModeParams &p, bool &bNewDeviceOut )
@@ -162,12 +253,51 @@ RString LowLevelWindow_X11::TryVideoMode( const VideoModeParams &p, bool &bNewDe
 	int windowHeight = p.height;
 	bool renderOffscreen = false;
 
-	if( g_pContext == nullptr || p.bpp != CurrentParams.bpp || m_bWasWindowed != p.windowed )
+	if( !HaveContext() || p.bpp != CurrentParams.bpp || m_bWasWindowed != p.windowed )
 	{
-		bool bFirstRun = g_pContext == nullptr;
+		bool bFirstRun = !HaveContext();
 		// Different depth, or we didn't make a window before. New context.
 		bNewDeviceOut = true;
 
+#if defined(SM_NATIVE_GLES2)
+		(void) bFirstRun;
+		ASSERT( p.bpp == 16 || p.bpp == 32 );
+		// MakeWindow replaces the window, so its surface goes first.
+		DestroyEglContext();
+		XVisualInfo *xvi = ChooseEglVisual( p.bpp );
+		if( xvi == nullptr )
+			return "No OpenGL ES 2.0 config available for that depth.";
+
+		const bool bMadeWindow = MakeWindow( Win, xvi->screen, xvi->depth, xvi->visual, p.width, p.height, !p.windowed );
+		if( bMadeWindow && !MakeWindow(g_AltWindow, xvi->screen, xvi->depth, xvi->visual, p.width, p.height, !p.windowed) )
+			FAIL_M( "Failed to create the alt window." );
+		XFree( xvi );
+		if( !bMadeWindow )
+			return "Failed to create the window.";
+
+		char *szWindowTitle = const_cast<char *>( p.sWindowTitle.c_str() );
+		XChangeProperty( Dpy, Win, XA_WM_NAME, XA_STRING, 8, PropModeReplace,
+				reinterpret_cast<unsigned char*>(szWindowTitle), strlen(szWindowTitle) );
+
+		const EGLint aContextAttribs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+		g_EglContext = eglCreateContext( g_EglDisplay, g_EglConfig, EGL_NO_CONTEXT, aContextAttribs );
+		if( g_EglContext == EGL_NO_CONTEXT )
+			return ssprintf( "Couldn't create an OpenGL ES 2.0 context (EGL error 0x%x).", eglGetError() );
+		g_EglSurface = eglCreateWindowSurface( g_EglDisplay, g_EglConfig, static_cast<EGLNativeWindowType>(Win), nullptr );
+		if( g_EglSurface == EGL_NO_SURFACE )
+			return ssprintf( "Couldn't create the EGL window surface (EGL error 0x%x).", eglGetError() );
+		if( !eglMakeCurrent(g_EglDisplay, g_EglSurface, g_EglSurface, g_EglContext) )
+			return ssprintf( "eglMakeCurrent failed (EGL error 0x%x).", eglGetError() );
+
+		XGetWindowAttributes( Dpy, Win, &winAttrib );
+		XSelectInput( Dpy, Win, winAttrib.your_event_mask | StructureNotifyMask | PropertyChangeMask );
+
+		XMapWindow( Dpy, Win );
+
+		XEvent ev;
+		do {XWindowEvent( Dpy, Win, StructureNotifyMask, &ev );}
+		while ( ev.type != MapNotify);
+#else
 		int visAttribs[32];
 		int i = 0;
 		ASSERT( p.bpp == 16 || p.bpp == 32 );
@@ -232,6 +362,7 @@ RString LowLevelWindow_X11::TryVideoMode( const VideoModeParams &p, bool &bNewDe
 			GLenum err = glewInit();
 			ASSERT( err == GLEW_OK );
 		}
+#endif
 	}
 	else
 	{
@@ -567,6 +698,11 @@ RString LowLevelWindow_X11::TryVideoMode( const VideoModeParams &p, bool &bNewDe
 	ASSERT( rate > 0 );
 	CurrentParams.rate = std::round(rate);
 
+#if defined(SM_NATIVE_GLES2)
+	// The context is current on this window, so this sets its swap interval.
+	if( !eglSwapInterval(g_EglDisplay, CurrentParams.vsync ? 1 : 0) )
+		CurrentParams.vsync = false;
+#else
 	if (!p.windowed)
 	{
 		// Set our V-sync hint.
@@ -583,6 +719,7 @@ RString LowLevelWindow_X11::TryVideoMode( const VideoModeParams &p, bool &bNewDe
 		else
 			CurrentParams.vsync = false; // Assuming it's not on
 	}
+#endif
 
 
 
@@ -592,21 +729,33 @@ RString LowLevelWindow_X11::TryVideoMode( const VideoModeParams &p, bool &bNewDe
 
 void LowLevelWindow_X11::LogDebugInformation() const
 {
+#if defined(SM_NATIVE_GLES2)
+	LOG->Info( "EGL client APIs: %s", eglQueryString(g_EglDisplay, EGL_CLIENT_APIS) );
+#else
 	LOG->Info( "Direct rendering: %s", glXIsDirect( Dpy, glXGetCurrentContext() )? "yes":"no" );
+#endif
 }
 
 bool LowLevelWindow_X11::IsSoftwareRenderer( RString &sError )
 {
+#if defined(SM_NATIVE_GLES2)
+	return false;	// EGL has no indirect rendering.
+#else
 	if( glXIsDirect( Dpy, glXGetCurrentContext() ) )
 		return false;
 
 	sError = "Direct rendering is not available.";
 	return true;
+#endif
 }
 
 void LowLevelWindow_X11::SwapBuffers()
 {
+#if defined(SM_NATIVE_GLES2)
+	eglSwapBuffers( g_EglDisplay, g_EglSurface );
+#else
 	glXSwapBuffers( Dpy, Win );
+#endif
 
 	if( PREFSMAN->m_bDisableScreenSaver )
 	{
@@ -758,9 +907,16 @@ void LowLevelWindow_X11::GetDisplaySpecs(DisplaySpecs &out) const {
 
 bool LowLevelWindow_X11::SupportsThreadedRendering()
 {
+#if defined(SM_NATIVE_GLES2)
+	return false;	// no background context
+#else
 	return g_pBackgroundContext != nullptr;
+#endif
 }
 
+/* GLX pbuffer render targets, for the desktop OpenGL renderer.  The GLES2
+ * renderer makes its own framebuffer objects. */
+#if !defined(SM_NATIVE_GLES2)
 class RenderTarget_X11: public RenderTarget
 {
 public:
@@ -912,8 +1068,13 @@ void RenderTarget_X11::FinishRenderingTo()
 
 }
 
+#endif
+
 bool LowLevelWindow_X11::SupportsRenderToTexture() const
 {
+#if defined(SM_NATIVE_GLES2)
+	return false;
+#else
 	// Server must support pbuffers:
 	const int iScreen = DefaultScreen( Dpy );
 	float fVersion = strtof( glXQueryServerString(Dpy, iScreen, GLX_VERSION), nullptr );
@@ -921,6 +1082,7 @@ bool LowLevelWindow_X11::SupportsRenderToTexture() const
 		return false;
 
 	return true;
+#endif
 }
 
 bool NetWMSupported(Display *Dpy, Atom feature)
@@ -953,9 +1115,15 @@ bool LowLevelWindow_X11::SupportsFullscreenBorderlessWindow() const
 
 RenderTarget *LowLevelWindow_X11::CreateRenderTarget()
 {
+#if defined(SM_NATIVE_GLES2)
+	return nullptr;
+#else
 	return new RenderTarget_X11( this );
+#endif
 }
 
+/* Only used when SupportsThreadedRendering() is true, so never with EGL. */
+#if !defined(SM_NATIVE_GLES2)
 void LowLevelWindow_X11::BeginConcurrentRenderingMainThread()
 {
 	/* Move the main thread, which is going to be loading textures, etc.
@@ -982,6 +1150,12 @@ void LowLevelWindow_X11::EndConcurrentRendering()
 	bool b = glXMakeCurrent( Dpy, None, nullptr );
 	ASSERT(b);
 }
+#else
+void LowLevelWindow_X11::BeginConcurrentRenderingMainThread() { }
+void LowLevelWindow_X11::EndConcurrentRenderingMainThread() { }
+void LowLevelWindow_X11::BeginConcurrentRendering() { }
+void LowLevelWindow_X11::EndConcurrentRendering() { }
+#endif
 
 /*
  * (c) 2005 Ben Anderson

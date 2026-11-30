@@ -34,6 +34,31 @@ option(
 option(WITH_LOGGING_TIMING_DATA
        "Build with logging all Add and Erase Segment calls." OFF)
 
+# The OpenGL ES 2.0 renderer ("gles2" in the VideoRenderers preference).  Off
+# Android (where it's the only renderer, always built) it runs on a desktop
+# OpenGL 2.1+ context through GLEW, alongside the regular OpenGL renderer.
+if(LINUX)
+  option(WITH_GLES2 "Build the OpenGL ES 2.0 renderer." ON)
+else()
+  option(WITH_GLES2 "Build the OpenGL ES 2.0 renderer." OFF)
+endif()
+
+# Native OpenGL ES 2.0 through EGL instead of desktop OpenGL, for GPUs whose
+# desktop OpenGL is missing or weak (Raspberry Pi and other ARM boards).  Only
+# the GLES2 renderer is built, without desktop OpenGL or GLEW.
+if(LINUX)
+  option(WITH_GLES2_NATIVE
+         "Use native OpenGL ES 2.0 (EGL, libGLESv2) instead of desktop OpenGL."
+         OFF)
+endif()
+
+# Builds that talk to a real OpenGL ES API: Android, and WITH_GLES2_NATIVE.
+if(ANDROID OR WITH_GLES2_NATIVE)
+  set(SM_NATIVE_GLES2 ON)
+else()
+  set(SM_NATIVE_GLES2 OFF)
+endif()
+
 if(NOT MSVC)
   # Change this number to utilize a different number of jobs for building
   # FFMPEG.
@@ -48,7 +73,6 @@ endif()
 
 if(LINUX)
   option(WITH_PROFILING "Build with Profiling Support." OFF)
-  option(WITH_GLES2 "Build with OpenGL ES 2.0 Support." ON)
   option(WITH_GTK3 "Build with GTK3 Support." ON)
   option(WITH_PARALLEL_PORT "Build with Parallel Lights I/O Support." OFF)
   option(WITH_CRASH_HANDLER "Build with Crash Handler Support." ON)

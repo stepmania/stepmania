@@ -1,5 +1,5 @@
 include(CMakeProject-lua.cmake)
-if(NOT ANDROID) # Android uses GLES2 from the NDK directly.
+if(NOT SM_NATIVE_GLES2) # Native OpenGL ES builds don't use GLEW.
   include(CMakeProject-glew.cmake)
 endif()
 include(CMakeProject-json.cmake)

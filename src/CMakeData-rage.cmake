@@ -101,20 +101,21 @@ list(APPEND SMDATA_RAGE_GRAPHICS_HPP
             "RageTexturePreloader.h"
             "RageTextureRenderTarget.h")
 
-if(ANDROID)
-  # No desktop OpenGL on Android: drop the legacy renderer, use GLES2.
+if(SM_NATIVE_GLES2)
+  # No desktop OpenGL: drop the legacy renderer.
   list(REMOVE_ITEM SMDATA_RAGE_GRAPHICS_SRC "RageDisplay_OGL.cpp" "RageDisplay_OGL_Helpers.cpp")
   list(REMOVE_ITEM SMDATA_RAGE_GRAPHICS_HPP "RageDisplay_OGL.h" "RageDisplay_OGL_Helpers.h")
-  list(APPEND SMDATA_RAGE_GRAPHICS_SRC "RageDisplay_GLES2.cpp")
-  list(APPEND SMDATA_RAGE_GRAPHICS_HPP "RageDisplay_GLES2.h")
-elseif(WIN32)
+endif()
+if(WIN32)
   list(APPEND SMDATA_RAGE_GRAPHICS_SRC "RageDisplay_D3D.cpp")
   list(APPEND SMDATA_RAGE_GRAPHICS_HPP "RageDisplay_D3D.h")
-elseif(LINUX)
-  if(WITH_GLES2)
-    list(APPEND SMDATA_RAGE_GRAPHICS_SRC "RageDisplay_GLES2.cpp")
-    list(APPEND SMDATA_RAGE_GRAPHICS_HPP "RageDisplay_GLES2.h")
-  endif()
+endif()
+
+# GLES2 is the only renderer of native OpenGL ES builds, and optional elsewhere
+# (WITH_GLES2).
+if(SM_NATIVE_GLES2 OR WITH_GLES2)
+  list(APPEND SMDATA_RAGE_GRAPHICS_SRC "RageDisplay_GLES2.cpp")
+  list(APPEND SMDATA_RAGE_GRAPHICS_HPP "RageDisplay_GLES2.h")
 endif()
 
 source_group("Rage\\\\Graphics"
