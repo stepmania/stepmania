@@ -7,6 +7,10 @@
 
 #include <cmath>
 
+#if defined(ANDROID)
+#include "archutils/Android/AndroidGlue.h"
+#endif
+
 static ThemeMetric<float> THEME_SCREEN_WIDTH("Common","ScreenWidth");
 static ThemeMetric<float> THEME_SCREEN_HEIGHT("Common","ScreenHeight");
 
@@ -56,6 +60,16 @@ float ScreenDimensions::GetScreenHeight()
 
 void ScreenDimensions::ReloadScreenDimensions()
 {
+#if defined(ANDROID)
+	/* The game always lays out for the window's current shape.  This is the
+	 * point where the layout is recomputed (startup, theme/game changes,
+	 * display options), so adopt the window's aspect ratio here; if the
+	 * window changes shape in between, the renderer letterboxes instead. */
+	const float fWindowAspect = AndroidGlue::GetWindowAspectRatio();
+	if( fWindowAspect > 0 && std::abs(PREFSMAN->m_fDisplayAspectRatio.Get() - fWindowAspect) > 0.001f )
+		PREFSMAN->m_fDisplayAspectRatio.Set( fWindowAspect );
+#endif
+
 	// Important: explicitly refresh cached metrics that we use.
 	THEME_SCREEN_WIDTH.Read();
 	THEME_SCREEN_HEIGHT.Read();

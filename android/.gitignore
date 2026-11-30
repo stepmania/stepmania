@@ -1,0 +1,13 @@
+.gradle/
+.kotlin/
+local.properties
+build/
+.cxx/
+*.iml
+.idea/
+
+# The root .gitignore ignores anything named "StepMania" (the desktop binary).
+# With core.ignorecase (Windows/macOS checkouts) that also matches the Java
+# package directories, so re-include them.
+!/app/src/main/java/org/stepmania/
+!/app/src/main/java/org/stepmania/stepmania/

@@ -30,7 +30,9 @@
 #include "RageSurface_Load.h"
 #include "CommandLineActions.h"
 
-#if !defined(SUPPORT_OPENGL) && !defined(SUPPORT_D3D)
+#if defined(ANDROID)
+#define SUPPORT_GLES2
+#elif !defined(SUPPORT_OPENGL) && !defined(SUPPORT_D3D)
 #define SUPPORT_OPENGL
 #endif
 
@@ -484,6 +486,18 @@ struct VideoCardDefaults
 } const g_VideoCardDefaults[] =
 {
 	// These lines correspond to the struct defined above.
+#if defined(ANDROID)
+	VideoCardDefaults(
+		"OpenGL ES",    // Video card name (Android)
+		"gles2",        // Available renderers
+		1280,720,       // Default resolution (height is the render height)
+		32,             // Display color
+		32,             // Texture color
+		32,             // Movie color
+		2048,           // Texture size
+		false           // Smooth lines
+	),
+#endif
 	VideoCardDefaults(
 		"OpenGL",       // Video card name (generic Mac/Linux)
 		"opengl",       // Available renderers
@@ -511,6 +525,8 @@ static RString GetVideoDriverName()
 {
 #if defined(_WIN32)
 	return GetPrimaryVideoDriverName();
+#elif defined(ANDROID)
+	return "OpenGL ES";
 #else
 	return "OpenGL";
 #endif

@@ -101,7 +101,13 @@ list(APPEND SMDATA_RAGE_GRAPHICS_HPP
             "RageTexturePreloader.h"
             "RageTextureRenderTarget.h")
 
-if(WIN32)
+if(ANDROID)
+  # No desktop OpenGL on Android: drop the legacy renderer, use GLES2.
+  list(REMOVE_ITEM SMDATA_RAGE_GRAPHICS_SRC "RageDisplay_OGL.cpp" "RageDisplay_OGL_Helpers.cpp")
+  list(REMOVE_ITEM SMDATA_RAGE_GRAPHICS_HPP "RageDisplay_OGL.h" "RageDisplay_OGL_Helpers.h")
+  list(APPEND SMDATA_RAGE_GRAPHICS_SRC "RageDisplay_GLES2.cpp")
+  list(APPEND SMDATA_RAGE_GRAPHICS_HPP "RageDisplay_GLES2.h")
+elseif(WIN32)
   list(APPEND SMDATA_RAGE_GRAPHICS_SRC "RageDisplay_D3D.cpp")
   list(APPEND SMDATA_RAGE_GRAPHICS_HPP "RageDisplay_D3D.h")
 elseif(LINUX)

@@ -84,6 +84,19 @@ protected:
 	RageMatrix GetOrthoMatrix( float l, float r, float b, float t, float zn, float zf );
 	bool SupportsSurfaceFormat( RagePixelFormat pixfmt );
 	bool SupportsRenderToTexture() const { return true; }
+
+public:
+	std::uintptr_t CreateRenderTarget( const RenderTargetParam &param, int &iTextureWidthOut, int &iTextureHeightOut );
+	std::uintptr_t GetRenderTarget();
+	void SetRenderTarget( std::uintptr_t iHandle, bool bPreserveTexture );
+	void SetEffectMode( EffectMode effect );
+	bool IsEffectModeSupported( EffectMode effect );
+	RageSurface *GetTexture( std::uintptr_t iTexture );
+
+private:
+	void SendCurrentMatrices();
+	void FlushState();
+	void SetupSpriteVertices( const RageSpriteVertex v[] );
 };
 
 #endif

@@ -35,6 +35,12 @@ else()
   set(MACOSX FALSE)
 endif()
 
+# The NDK toolchain sets ANDROID; CMAKE_SYSTEM_NAME is "Android" so LINUX stays
+# FALSE and the Linux desktop drivers (X11, ALSA, GTK...) are not pulled in.
+if(NOT ANDROID)
+  set(ANDROID FALSE)
+endif()
+
 if(CMAKE_SYSTEM_NAME MATCHES "BSD")
   set(BSD TRUE)
 else()
@@ -163,7 +169,9 @@ find_package(Iconv)
 find_package(Threads)
 if(${Threads_FOUND})
   set(HAS_PTHREAD TRUE)
-  list(APPEND CMAKE_REQUIRED_LIBRARIES pthread)
+  if(NOT ANDROID) # pthreads are part of bionic's libc
+    list(APPEND CMAKE_REQUIRED_LIBRARIES pthread)
+  endif()
   check_symbol_exists(pthread_mutex_timedlock pthread.h
                       HAVE_PTHREAD_MUTEX_TIMEDLOCK)
   check_symbol_exists(pthread_cond_timedwait pthread.h
@@ -260,6 +268,12 @@ elseif(MACOSX)
     message(FATAL_ERROR
       "Neither NASM nor YASM were found. Please install at least one of them."
     )
+  endif()
+elseif(ANDROID)
+  # Everything platform specific comes from the NDK (EGL, GLESv2, AAudio,
+  # android, log), so there is nothing to find here except ffmpeg.
+  if(WITH_FFMPEG)
+    include("${SM_CMAKE_DIR}/SetupFfmpeg.cmake")
   endif()
 elseif(LINUX OR BSD)
   if(WITH_GTK3)

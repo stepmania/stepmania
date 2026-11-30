@@ -42,7 +42,7 @@ list(APPEND SMDATA_ALL_FILES_HPP
             ${SMDATA_OS_HPP}
             ${SMDATA_FILE_TYPES_HPP})
 
-if(NOT APPLE)
+if(NOT APPLE AND NOT ANDROID)
   list(APPEND SMDATA_ALL_FILES_SRC "Main.cpp")
   source_group("" FILES "Main.cpp")
 endif()
@@ -59,7 +59,11 @@ else()
   set(SM_NAME_RELWITHDEBINFO "stepmania-release-symbols")
 endif()
 
-if(APPLE)
+if(ANDROID)
+  # NativeActivity loads the game as libStepMania.so and calls android_main.
+  add_library("${SM_EXE_NAME}" SHARED ${SMDATA_ALL_FILES_SRC}
+              ${SMDATA_ALL_FILES_HPP})
+elseif(APPLE)
   add_executable("${SM_EXE_NAME}"
                  MACOSX_BUNDLE
                  ${SMDATA_ALL_FILES_SRC}
@@ -88,6 +92,13 @@ endif()
 set_property(TARGET "${SM_EXE_NAME}" PROPERTY CXX_STANDARD 17)
 set_property(TARGET "${SM_EXE_NAME}" PROPERTY CXX_STANDARD_REQUIRED ON)
 set_property(TARGET "${SM_EXE_NAME}" PROPERTY CXX_EXTENSIONS ON)
+
+if(ANDROID)
+  # The Java side loads this by a fixed name regardless of build type.
+  foreach(sm_cfg RELEASE DEBUG MINSIZEREL RELWITHDEBINFO)
+    set("SM_NAME_${sm_cfg}" "StepMania")
+  endforeach()
+endif()
 
 set_target_properties("${SM_EXE_NAME}"
                       PROPERTIES OUTPUT_NAME "${SM_NAME_RELEASE}"
@@ -189,6 +200,26 @@ if(WIN32)
         "${SM_PROGRAM_DIR}/$<$<CONFIG:DEBUG>:${SM_NAME_DEBUG}>$<$<CONFIG:MINSIZEREL>:${SM_NAME_MINSIZEREL}>$<$<CONFIG:RELWITHDEBINFO>:${SM_NAME_RELWITHDEBINFO}>$<$<CONFIG:RELEASE>:${SM_NAME_RELEASE}>.vdi"
       COMMENT "Generating file to allow for easier stack traces.")
   endif()
+elseif(ANDROID)
+  target_compile_definitions("${SM_EXE_NAME}" PRIVATE UNIX HAVE_LIBPTHREAD)
+  if(WITH_FFMPEG)
+    target_compile_definitions("${SM_EXE_NAME}" PRIVATE HAVE_FFMPEG)
+  endif()
+  if(ANDROID_ABI STREQUAL "x86_64")
+    target_compile_definitions("${SM_EXE_NAME}" PRIVATE CPU_X86_64)
+  elseif(ANDROID_ABI STREQUAL "x86")
+    target_compile_definitions("${SM_EXE_NAME}" PRIVATE CPU_X86)
+  elseif(ANDROID_ABI STREQUAL "arm64-v8a")
+    target_compile_definitions("${SM_EXE_NAME}" PRIVATE CPU_AARCH64)
+  endif()
+  # ANativeActivity_onCreate is the only entry point the system needs.
+  # Hiding the static libraries' symbols also lets ffmpeg's x86 assembly use
+  # PC-relative references to its constants, which lld rejects for exported
+  # (preemptible) symbols in a shared library.
+  set_property(TARGET "${SM_EXE_NAME}" APPEND_STRING PROPERTY LINK_FLAGS
+               " -u ANativeActivity_onCreate -Wl,--exclude-libs,ALL -Wl,-Bsymbolic -Wl,--build-id=sha1")
+  target_include_directories("${SM_EXE_NAME}" PRIVATE
+                             "${ANDROID_NDK}/sources/android/native_app_glue")
 elseif(APPLE)
   # TODO should we set CRASH_HANDLER and other things like LINUX does below? Why is that logic specfic to LINUX?
   target_compile_definitions("${SM_EXE_NAME}" PRIVATE BACKTRACE_METHOD_X86_DARWIN)
@@ -330,7 +361,6 @@ endif()
 
 list(APPEND SMDATA_LINK_LIB "mad"
                             "pcre"
-                            "glew"
                             "tomcrypt"
                             "tommath"
                             "jpeg"
@@ -342,7 +372,20 @@ list(APPEND SMDATA_LINK_LIB "mad"
                             "ogg"
                             "ixwebsocket")
 
-if(WIN32)
+if(NOT ANDROID)
+  list(APPEND SMDATA_LINK_LIB "glew")
+endif()
+
+if(ANDROID)
+  if(WITH_FFMPEG)
+    list(APPEND SMDATA_LINK_LIB
+                "${SM_FFMPEG_LIB}/libavformat.a"
+                "${SM_FFMPEG_LIB}/libavcodec.a"
+                "${SM_FFMPEG_LIB}/libswscale.a"
+                "${SM_FFMPEG_LIB}/libavutil.a")
+  endif()
+  list(APPEND SMDATA_LINK_LIB "android" "log" "EGL" "GLESv2" "aaudio" "dl" "m")
+elseif(WIN32)
   list(APPEND SMDATA_LINK_LIB
               # The misc libraries are here.
               "${LIB_SWSCALE}"
@@ -450,7 +493,12 @@ target_link_libraries("${SM_EXE_NAME}" ${SMDATA_LINK_LIB})
 list(APPEND SM_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
             "${SM_GENERATED_SRC_DIR}")
 
-if(APPLE)
+if(ANDROID)
+  if(WITH_FFMPEG)
+    add_dependencies("${SM_EXE_NAME}" "ffmpeg")
+    list(APPEND SM_INCLUDE_DIRS "${SM_FFMPEG_INCLUDE}")
+  endif()
+elseif(APPLE)
   list(APPEND SM_INCLUDE_DIRS "archutils/Unix")
 
   add_dependencies("${SM_EXE_NAME}" "ffmpeg")

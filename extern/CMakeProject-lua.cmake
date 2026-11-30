@@ -68,3 +68,9 @@ if(MSVC)
 endif(MSVC)
 
 disable_project_warnings("lua-5.1")
+
+if(ANDROID)
+  # Lua keeps a string's bytes right after its TString header, so bionic's
+  # FORTIFY object-size checks abort on legitimate reads (e.g. strchr in lgc.c).
+  target_compile_options("lua-5.1" PRIVATE "-U_FORTIFY_SOURCE")
+endif()

@@ -246,7 +246,9 @@ MutexImpl *MakeMutex( RageMutex *pParent )
  * RageTimer selected. */
 #if defined(UNIX)
 #include <dlfcn.h>
+#if !defined(ANDROID)
 #include "arch/ArchHooks/ArchHooks_Unix.h"
+#endif
 #endif
 namespace
 {
@@ -257,7 +259,11 @@ namespace
 #if defined(UNIX)
 	clockid_t GetClock()
 	{
+#if defined(ANDROID)
+		return CLOCK_MONOTONIC;	// what ArchHooks_Android's timer uses
+#else
 		return ArchHooks_Unix::GetClock();
+#endif
 	}
 
 	void InitMonotonic()

@@ -1,8 +1,16 @@
 #include "global.h"
 #include "SpecialDirs.h"
 
+#if defined(ANDROID)
+#include "archutils/Android/AndroidGlue.h"
+#endif
+
 RString SpecialDirs::GetDesktopDir()
 {
+#if defined(ANDROID)
+	// There's no desktop; exported packages go next to the user's songs.
+	return RString( AndroidGlue::GetUserDataPath() ) + "/Exports/";
+#endif
 	char *psPath = getenv("HOME");
 	if( psPath )
 	{

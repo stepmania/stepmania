@@ -1,5 +1,7 @@
 include(CMakeProject-lua.cmake)
-include(CMakeProject-glew.cmake)
+if(NOT ANDROID) # Android uses GLES2 from the NDK directly.
+  include(CMakeProject-glew.cmake)
+endif()
 include(CMakeProject-json.cmake)
 include(CMakeProject-mad.cmake)
 include(CMakeProject-zlib.cmake)

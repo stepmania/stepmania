@@ -64,5 +64,12 @@ if(LINUX)
   option(WITH_PACDRIVE "Build with PacDrive lights driver support." ON)
 endif()
 
+if(ANDROID)
+  option(WITH_FFMPEG "Build with FFmpeg (movie backgrounds)." ON)
+  set(WITH_MINIMAID OFF CACHE BOOL "Minimaid is not available on Android." FORCE)
+else()
+  set(WITH_FFMPEG ON)
+endif()
+
 option(WITH_MINIMAID "Build with Minimaid support." ON)
 

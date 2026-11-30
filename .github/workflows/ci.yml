@@ -62,6 +62,79 @@ jobs:
       - name: Build
         run: cmake --build build
 
+  android-build:
+    name: Android (${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64, x86]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout submodules
+        run: git submodule update --init --recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y nasm
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35"
+      - name: Build
+        working-directory: android
+        run: ./gradlew assembleDebug -PsmAbis=${{ matrix.abi }} --console=plain
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StepMania-android-${{ matrix.abi }}
+          path: Build/android/app/outputs/apk/debug/*.apk
+      # Laid out as <abi>/libStepMania.so, for the universal APK below.
+      - name: Upload native library
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-native-lib-${{ matrix.abi }}
+          path: Build/android/app/intermediates/stripped_native_libs/debug/stripDebugDebugSymbols/out/lib/
+          if-no-files-found: error
+          retention-days: 1
+
+  # One APK for every ABI, packaged from the libraries the jobs above built
+  # (rebuilding all four ABIs, ffmpeg included, in one job is very slow).
+  android-universal:
+    name: Android (universal APK)
+    needs: android-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Download native libraries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: android-native-lib-*
+          path: native-libs
+          merge-multiple: true
+      - name: Check native libraries
+        run: |
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            test -f "native-libs/$abi/libStepMania.so" || { echo "missing $abi"; exit 1; }
+          done
+      - name: Install SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "ndk;27.2.12479018"
+      - name: Build
+        working-directory: android
+        run: ./gradlew assembleDebug -PsmPrebuiltJniLibs=${{ github.workspace }}/native-libs --console=plain
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StepMania-android-universal
+          path: Build/android/app/outputs/apk/debug/*.apk
+
   validate-xml-docs:
     name: Validate Lua.xml, LuaDocumentation.xml
     runs-on: ubuntu-latest

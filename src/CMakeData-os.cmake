@@ -104,6 +104,13 @@ else()
                 "archutils/Unix/RunningUnderValgrind.h"
                 "archutils/Unix/SignalHandler.h"
                 "archutils/Unix/SpecialDirs.h")
+    if(ANDROID)
+      list(APPEND SMDATA_OS_SRC
+                  "archutils/Android/AndroidMain.cpp"
+                  "archutils/Android/AndroidGlue.cpp"
+                  "${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c")
+      list(APPEND SMDATA_OS_HPP "archutils/Android/AndroidGlue.h")
+    endif()
     if(X11_FOUND)
       list(APPEND SMDATA_OS_SRC "archutils/Unix/X11Helper.cpp")
       list(APPEND SMDATA_OS_HPP "archutils/Unix/X11Helper.h")
