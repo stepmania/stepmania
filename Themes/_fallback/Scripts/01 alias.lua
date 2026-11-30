@@ -148,6 +148,7 @@ EffectMode = {
 	Overlay			= 'EffectMode_Overlay',
 	Screen			= 'EffectMode_Screen',
 	YUYV422			= 'EffectMode_YUYV422',
+	YUV420			= 'EffectMode_YUV420',
 }
 
 -- Health Declarations

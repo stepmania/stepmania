@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 #if defined(WIN32)
 #include "archutils/Win32/ErrorStrings.h"
@@ -51,24 +52,12 @@ RString MovieTexture_Generic::Init()
 
 	// Draw the first frame immediately, to guarantee that the texture is drawn
 	// when this function returns--if possible.
-	if (m_pDecoder->DecodeNextFrame() < 0) {
+	if (!m_pDecoder->Start()) {
 		LOG->Trace("Failure to decode first frame of video file \"%s\"", GetID().filename.c_str());
 		m_failure = true;
 		return RString("Failure to display movie.");
-	};
+	}
 	UpdateMovie(0);
-
-	decoding_thread = std::make_unique<std::thread>([this]() {
-		LOG->Trace("Beginning to decode video file \"%s\"", GetID().filename.c_str());
-		auto timer = RageTimer();
-
-		int ret = m_pDecoder->DecodeMovie();
-		if (ret == -1) {
-			m_failure = true;
-		}
-
-		LOG->Trace("Done decoding video file \"%s\", took %f seconds", GetID().filename.c_str(), timer.Ago());
-		});
 
 	LOG->Trace("Resolution: %ix%i (%ix%i, %ix%i)",
 		m_iSourceWidth, m_iSourceHeight,
@@ -81,11 +70,8 @@ RString MovieTexture_Generic::Init()
 
 MovieTexture_Generic::~MovieTexture_Generic()
 {
-	if (m_pDecoder) {
-		m_pDecoder->Cancel();
-		decoding_thread->join();
+	if (m_pDecoder)
 		m_pDecoder->Close();
-	}
 
 	/* m_pSprite may reference the texture; delete it before DestroyTexture. */
 	delete m_pSprite;
@@ -122,10 +108,15 @@ class RageMovieTexture_Generic_Intermediate : public RageTexture
 public:
 	RageMovieTexture_Generic_Intermediate( RageTextureID ID, int iWidth, int iHeight,
 		int iImageWidth, int iImageHeight, int iTextureWidth, int iTextureHeight,
-		RageSurfaceFormat SurfaceFormat, RagePixelFormat pixfmt ):
+		RageSurfaceFormat SurfaceFormat, RagePixelFormat pixfmt,
+		const std::uint8_t *pInfoTexel = nullptr ):
 		RageTexture(ID),
 		m_SurfaceFormat( SurfaceFormat )
 	{
+		m_bInfoTexel = pInfoTexel != nullptr;
+		if( m_bInfoTexel )
+			memcpy( m_InfoTexel, pInfoTexel, sizeof(m_InfoTexel) );
+
 		m_PixFmt = pixfmt;
 		m_iSourceWidth = iWidth;
 		m_iSourceHeight = iHeight;
@@ -163,12 +154,30 @@ private:
 		if( m_uTexHandle )
 			return;
 
-		RageSurface *pSurface = CreateSurfaceFrom( m_iImageWidth, m_iImageHeight,
-			m_SurfaceFormat.BitsPerPixel,
-			m_SurfaceFormat.Mask[0],
-			m_SurfaceFormat.Mask[1],
-			m_SurfaceFormat.Mask[2],
-			m_SurfaceFormat.Mask[3], nullptr, 1 );
+		RageSurface *pSurface;
+		if( m_bInfoTexel )
+		{
+			/* The last row of the texture is never covered by frames; its
+			 * first texel describes the colors to the shader (see
+			 * YUV420.frag). */
+			pSurface = CreateSurface( m_iTextureWidth, m_iTextureHeight,
+				m_SurfaceFormat.BitsPerPixel,
+				m_SurfaceFormat.Mask[0],
+				m_SurfaceFormat.Mask[1],
+				m_SurfaceFormat.Mask[2],
+				m_SurfaceFormat.Mask[3] );
+			memset( pSurface->pixels, 0, pSurface->pitch * pSurface->h );
+			memcpy( pSurface->pixels + (pSurface->h - 1) * pSurface->pitch, m_InfoTexel, sizeof(m_InfoTexel) );
+		}
+		else
+		{
+			pSurface = CreateSurfaceFrom( m_iImageWidth, m_iImageHeight,
+				m_SurfaceFormat.BitsPerPixel,
+				m_SurfaceFormat.Mask[0],
+				m_SurfaceFormat.Mask[1],
+				m_SurfaceFormat.Mask[2],
+				m_SurfaceFormat.Mask[3], nullptr, 1 );
+		}
 
 		m_uTexHandle = DISPLAY->CreateTexture( m_PixFmt, pSurface, false );
 		delete pSurface;
@@ -177,6 +186,8 @@ private:
 	std::uintptr_t m_uTexHandle;
 	RageSurfaceFormat m_SurfaceFormat;
 	RagePixelFormat m_PixFmt;
+	bool m_bInfoTexel;
+	std::uint8_t m_InfoTexel[4];
 };
 
 void MovieTexture_Generic::Invalidate()
@@ -193,8 +204,25 @@ void MovieTexture_Generic::CreateTexture()
 
 	CHECKPOINT;
 
-	m_iSourceWidth  = m_pDecoder->GetWidth();
-	m_iSourceHeight = m_pDecoder->GetHeight();
+	MovieDecoderPixelFormatYCbCr fmt = PixelFormatYCbCr_Invalid;
+	if( m_pSurface == nullptr )
+	{
+		ASSERT( m_pTextureLock == nullptr );
+		if( g_bMovieTextureDirectUpdates )
+			m_pTextureLock = DISPLAY->CreateTextureLock();
+
+		/* This also settles the output size. */
+		m_pSurface = m_pDecoder->CreateCompatibleSurface(
+			TEXTUREMAN->GetPrefs().m_iMovieColorDepth == 32, fmt );
+		if( m_pTextureLock != nullptr )
+		{
+			delete [] m_pSurface->pixels;
+			m_pSurface->pixels = nullptr;
+		}
+	}
+
+	m_iSourceWidth  = m_pDecoder->GetSourceWidth();
+	m_iSourceHeight = m_pDecoder->GetSourceHeight();
 
 	/* Adjust m_iSourceWidth to support different source aspect ratios. */
 	float fSourceAspectRatio = m_pDecoder->GetSourceAspectRatio();
@@ -203,31 +231,13 @@ void MovieTexture_Generic::CreateTexture()
 	else if( fSourceAspectRatio > 1 )
 		m_iSourceWidth = std::lrint( m_iSourceWidth * fSourceAspectRatio );
 
-	/* HACK: Don't cap movie textures to the max texture size, since we
-	 * render them onto the texture at the source dimensions.  If we find a
-	 * fast way to resize movies, we can change this back. */
-	m_iImageWidth = m_iSourceWidth;
-	m_iImageHeight = m_iSourceHeight;
+	/* The decoder may scale large movies down (see MovieMaxHeight). */
+	m_iImageWidth = m_pDecoder->GetWidth();
+	m_iImageHeight = m_pDecoder->GetHeight();
 
 	/* Texture dimensions need to be a power of two; jump to the next. */
 	m_iTextureWidth = power_of_two( m_iImageWidth );
 	m_iTextureHeight = power_of_two( m_iImageHeight );
-	MovieDecoderPixelFormatYCbCr fmt = PixelFormatYCbCr_Invalid;
-	if( m_pSurface == nullptr )
-	{
-		ASSERT( m_pTextureLock == nullptr );
-		if( g_bMovieTextureDirectUpdates )
-			m_pTextureLock = DISPLAY->CreateTextureLock();
-
-		m_pSurface = m_pDecoder->CreateCompatibleSurface( m_iImageWidth, m_iImageHeight,
-			TEXTUREMAN->GetPrefs().m_iMovieColorDepth == 32, fmt );
-		if( m_pTextureLock != nullptr )
-		{
-			delete [] m_pSurface->pixels;
-			m_pSurface->pixels = nullptr;
-		}
-
-	}
 
 	RagePixelFormat pixfmt = DISPLAY->FindPixelFormat( m_pSurface->format->BitsPerPixel,
 			m_pSurface->format->Mask[0],
@@ -283,11 +293,21 @@ void MovieTexture_Generic::CreateTexture()
 		RageTextureID IntermedID( GetID() );
 		IntermedID.filename += " intermediate";
 
+		std::uint8_t InfoTexel[4] = { 0, 0, 0, 255 };
+		if( fmt == PixelFormatYCbCr_YUV420 )
+		{
+			bool bBT709, bFullRange;
+			m_pDecoder->GetYUVColorInfo( bBT709, bFullRange );
+			InfoTexel[0] = bBT709? 255:0;
+			InfoTexel[1] = bFullRange? 255:0;
+		}
+
 		m_pTextureIntermediate = new RageMovieTexture_Generic_Intermediate( IntermedID,
 			m_pDecoder->GetWidth(), m_pDecoder->GetHeight(),
 			m_pSurface->w, m_pSurface->h,
 			power_of_two(m_pSurface->w), power_of_two(m_pSurface->h),
-			*m_pSurface->format, pixfmt );
+			*m_pSurface->format, pixfmt,
+			fmt == PixelFormatYCbCr_YUV420? InfoTexel:nullptr );
 
 		/* Configure the sprite.  This blits the intermediate onto the ifnal render target. */
 		m_pSprite->SetHorizAlign( align_left );
@@ -306,19 +326,6 @@ void MovieTexture_Generic::CreateTexture()
 	m_uTexHandle = DISPLAY->CreateTexture( pixfmt, m_pSurface, false );
 }
 
-/*
- * Returns:
- *  <= 0 if it's time for the next frame to display
- *   > 0 (seconds) if it's not yet time to display
- */
-float MovieTexture_Generic::CheckFrameTime()
-{
-	if (m_fRate == 0) {
-		return 1;	// "a long time until the next frame"
-	}
-	return (m_pDecoder->GetTimestamp() - m_fClock) / m_fRate;
-}
-
 void MovieTexture_Generic::UpdateMovie(float fSeconds)
 {
 	// Quick exit in case we failed to decode the movie.
@@ -327,80 +334,87 @@ void MovieTexture_Generic::UpdateMovie(float fSeconds)
 	}
 	m_fClock += fSeconds * m_fRate;
 
-	// If the frame isn't ready, don't update. This does mean the video
-	// will "speed up" to catch up when decoding does outpace display.
-	//
-	// In practice, display should rarely, if ever, outpace decoding.
-	if (m_pDecoder->IsCurrentFrameReady() && CheckFrameTime() <= 0) {
-		UpdateFrame();
+	for (;;)
+	{
+		MovieFrame *pFrame = m_pDecoder->PeekFrame(0);
+		// Nothing decoded yet: keep showing the current frame.
+		if (pFrame == nullptr) {
+			return;
+		}
+
+		if (pFrame->bLoopStart && m_bShownFrame)
+		{
+			// The movie looped.  Let the last frame finish first.
+			if (m_fClock < m_fShownFrameEnd) {
+				return;
+			}
+			LOG->Trace("File \"%s\" looping", GetID().filename.c_str());
+			// There's a gap in the audio when the music preview loops. This value
+			// is dynamic based on the ending and starting beats (see
+			// GameSoundManager.cpp::StartMusic).
+			//
+			// This means that the video will be off-sync during the loop, since
+			// the movie texture doesn't have access to the SoundManager's offset.
+			// Until it does, we can either freeze at the end of the video banner,
+			// or give it a best effort approximation (0.5 seconds).
+			m_fClock = 0.5f;
+			pFrame->bLoopStart = false;
+		}
+
+		if (pFrame->fTimestamp > m_fClock) {
+			return;
+		}
+
+		// If the next frame is due too, this one is late: drop it rather than
+		// showing frames one per update and falling behind.
+		const MovieFrame *pNext = m_pDecoder->PeekFrame(1);
+		if (pNext != nullptr && !pNext->bLoopStart && pNext->fTimestamp <= m_fClock) {
+			m_pDecoder->PopFrame();
+			continue;
+		}
+
+		UploadFrame(*pFrame);
+		m_fShownFrameEnd = pFrame->fTimestamp + pFrame->fDuration;
+		m_bShownFrame = true;
+		m_pDecoder->PopFrame();
 		return;
 	}
 }
 
-void MovieTexture_Generic::UpdateFrame()
+void MovieTexture_Generic::UploadFrame(const MovieFrame &frame)
 {
 	/* Just in case we were invalidated: */
 	CreateTexture();
 
-	if (m_pDecoder->SkipNextFrame()) {
-		return;
-	}
-
-	if(m_pTextureLock != nullptr)
+	std::uintptr_t iHandle = m_pTextureIntermediate != nullptr ? m_pTextureIntermediate->GetTexHandle() : m_uTexHandle;
+	if (m_pTextureLock != nullptr)
 	{
-		std::uintptr_t iHandle = m_pTextureIntermediate != nullptr ? m_pTextureIntermediate->GetTexHandle(): this->GetTexHandle();
 		m_pTextureLock->Lock(iHandle, m_pSurface);
-	}
-
-	/* Are we looping? */
-	if (m_pDecoder->GetFrame(m_pSurface) && m_bLoop) {
-		LOG->Trace("File \"%s\" looping", GetID().filename.c_str());
-		m_pDecoder->Rewind();
-		// There's a gap in the audio when the music preview loops. This value
-		// is dynamic based on the ending and starting beats (see
-		// GameSoundManager.cpp::StartMusic).
-		//
-		// This means that the video will be off-sync during the loop, since
-		// the movie texture doesn't have access to the SoundManager's offset.
-		// Until it does, we can either freeze at the end of the video banner,
-		// or give it a best effort approximation (0.5 seconds).
-		m_fClock = 0.5;
-	};
-
-	if (m_pTextureLock != nullptr) {
+		memcpy(m_pSurface->pixels, frame.pPixels, m_pSurface->pitch * m_pSurface->h);
 		m_pTextureLock->Unlock(m_pSurface, true);
+	}
+	else
+	{
+		// Upload straight from the decoder's buffer, which is laid out like
+		// m_pSurface.
+		std::uint8_t *pOldPixels = m_pSurface->pixels;
+		m_pSurface->pixels = frame.pPixels;
+		DISPLAY->UpdateTexture(iHandle, m_pSurface, 0, 0, m_pSurface->w, m_pSurface->h);
+		m_pSurface->pixels = pOldPixels;
 	}
 
 	if (m_pRenderTarget != nullptr)
 	{
-		CHECKPOINT_M("About to upload the texture.");
-
-		/* If we have no m_pTextureLock, we still have to upload the texture. */
-		if (m_pTextureLock == nullptr) {
-			DISPLAY->UpdateTexture(
-				m_pTextureIntermediate->GetTexHandle(),
-				m_pSurface,
-				0, 0,
-				m_pSurface->w, m_pSurface->h);
-		}
 		m_pRenderTarget->BeginRenderingTo(false);
 		m_pSprite->Draw();
 		m_pRenderTarget->FinishRenderingTo();
-	}
-	else {
-		if (m_pTextureLock == nullptr) {
-			DISPLAY->UpdateTexture(
-				m_uTexHandle,
-				m_pSurface,
-				0, 0,
-				m_iImageWidth, m_iImageHeight);
-		}
 	}
 }
 
 static EffectMode EffectModes[] =
 {
 	EffectMode_YUYV422,
+	EffectMode_YUV420,
 };
 static_assert( ARRAYLEN(EffectModes) == NUM_PixelFormatYCbCr );
 
@@ -426,7 +440,14 @@ void MovieTexture_Generic::SetPosition(float fSeconds)
 
 	LOG->Trace("Seek to %f", fSeconds);
 	m_fClock = 0;
+	m_bShownFrame = false;
 	m_pDecoder->Rewind();
+}
+
+void MovieTexture_Generic::SetLooping(bool bLooping)
+{
+	m_bLoop = bLooping;
+	m_pDecoder->SetLooping(bLooping);
 }
 
 std::uintptr_t MovieTexture_Generic::GetTexHandle() const

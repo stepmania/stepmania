@@ -90,6 +90,7 @@ like most USB dance pads.
 | Keyboard, gamepad and touch input | `src/arch/InputHandler/InputHandler_Android.*` |
 | Default gamepad mapping | `GetAndroidGamepadMapping()` in `src/InputMapper.cpp` |
 | Audio (AAudio) | `src/arch/Sound/RageSoundDriver_AAudio.*` |
+| Movies (decoding thread, MediaCodec, YUV shader) | `src/arch/MovieTexture/MovieTexture_FFMpeg.*`, `MovieTexture_Generic.*` |
 | Paths, filesystem mounts | `src/arch/ArchHooks/ArchHooks_Android.*` |
 | Renderer (OpenGL ES 2.0, shader-emulated fixed function) | `src/RageDisplay_GLES2.*` |
 | Launcher, storage permission, data unpacking | `android/app/src/main/java/` |
@@ -114,3 +115,16 @@ like most USB dance pads.
   and the game is letterboxed inside it, because re-laying out requires a
   theme reload, which returns to the title screen, even mid-song. The next
   layout change adopts the new shape.
+
+### Movies
+
+* HD movies (1280x720 pixels or more, either orientation) are decoded by the device's hardware decoder
+  (MediaCodec, through FFmpeg) when it supports the codec, and in software
+  otherwise. `MovieHardwareDecoding=0` in `Preferences.ini` turns this off.
+  The emulator's "hardware" decoder runs on the host and slows rendering
+  down, so judge it on a real device.
+* Movies are scaled down while decoding to the size that covers the render
+  area, checking both width and height, so a portrait movie zoomed to fill
+  the width keeps its detail while a 4K background costs about as much as a
+  720p one. `MovieMaxHeight` overrides the render height used (0 = the render
+  height).

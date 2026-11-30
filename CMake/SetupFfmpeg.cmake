@@ -83,6 +83,11 @@ if(ANDROID)
               "--disable-encoders"
               "--disable-muxers"
               "--disable-bsfs"
+              # Hardware decoding through MediaCodec; the H.264/HEVC
+              # decoders need these bitstream filters.
+              "--enable-jni"
+              "--enable-mediacodec"
+              "--enable-bsf=h264_mp4toannexb,hevc_mp4toannexb"
               "--extra-cflags=${SM_FFMPEG_TARGET_FLAG} -fPIC"
               "--extra-ldflags=${SM_FFMPEG_TARGET_FLAG}")
 endif()

@@ -216,6 +216,11 @@ JNIEnv *AndroidGlue::GetEnv()
 	return env;
 }
 
+JavaVM *AndroidGlue::GetJavaVM()
+{
+	return g_pApp->activity->vm;
+}
+
 jobject AndroidGlue::GetActivity()
 {
 	return g_pApp->activity->clazz;

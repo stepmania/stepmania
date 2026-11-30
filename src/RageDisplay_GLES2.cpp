@@ -406,7 +406,7 @@ void main()
 		GLint uMatEmissive, uMatAmbient, uMatDiffuse, uMatSpecular, uMatShininess;
 		GLint uLightEnabled, uLightAmbient, uLightDiffuse, uLightSpecular, uLightDir;
 		GLint uTexture0, uTexture1, uTexMode0, uTexMode1, uAlphaTest;
-		GLint uEffectTexture1, uEffectTexture2, uTextureWidth;
+		GLint uEffectTexture1, uEffectTexture2, uTextureWidth, uTextureHeight;
 		// Serial of the state last uploaded to this program.
 		unsigned iUploadedSerial = 0;
 	};
@@ -512,6 +512,7 @@ void main()
 		prog.uEffectTexture1 = glGetUniformLocation( h, "Texture1" );
 		prog.uEffectTexture2 = glGetUniformLocation( h, "Texture2" );
 		prog.uTextureWidth = glGetUniformLocation( h, "TextureWidth" );
+		prog.uTextureHeight = glGetUniformLocation( h, "TextureHeight" );
 
 		// Samplers never change: unit 0 and unit 1.
 		glUseProgram( h );
@@ -569,6 +570,7 @@ void main()
 		LoadEffectShader( EffectMode_Overlay, "Overlay.frag" );
 		LoadEffectShader( EffectMode_Screen, "Screen.frag" );
 		LoadEffectShader( EffectMode_YUYV422, "YUYV422.frag" );
+		LoadEffectShader( EffectMode_YUV420, "YUV420.frag" );
 		if( g_bStandardDerivatives )
 			LoadEffectShader( EffectMode_DistanceField, "Distance field.frag" );
 
@@ -1326,7 +1328,7 @@ RageDisplay_GLES2::SetTexture( TextureUnit tu, std::uintptr_t iTexture )
 	if (State::aTextures[tu] != iTexture)
 	{
 		// Only enabling or disabling a stage affects the shader.
-		if ((State::aTextures[tu] == 0) != (iTexture == 0) || g_CurrentEffect == EffectMode_YUYV422)
+		if ((State::aTextures[tu] == 0) != (iTexture == 0) || g_CurrentEffect == EffectMode_YUYV422 || g_CurrentEffect == EffectMode_YUV420)
 			State::iSerial++;
 		State::aTextures[tu] = iTexture;
 	}
@@ -1842,10 +1844,14 @@ RageDisplay_GLES2::FlushState()
 		if (pProg->uLightDir != -1) glUniform3fv( pProg->uLightDir, n, aDir );
 	}
 
-	if (pProg->uTextureWidth != -1)
+	if (pProg->uTextureWidth != -1 || pProg->uTextureHeight != -1)
 	{
 		auto it = g_Textures.find( static_cast<GLuint>(State::aTextures[0]) );
-		glUniform1i( pProg->uTextureWidth, it != g_Textures.end() ? it->second.iWidth : 1 );
+		const bool bFound = it != g_Textures.end();
+		if (pProg->uTextureWidth != -1)
+			glUniform1i( pProg->uTextureWidth, bFound ? it->second.iWidth : 1 );
+		if (pProg->uTextureHeight != -1)
+			glUniform1i( pProg->uTextureHeight, bFound ? it->second.iHeight : 1 );
 	}
 }
 

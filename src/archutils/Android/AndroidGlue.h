@@ -70,6 +70,7 @@ namespace AndroidGlue
 
 	/* JNI.  The env is attached on first use for the calling thread. */
 	JNIEnv *GetEnv();
+	JavaVM *GetJavaVM();
 	jobject GetActivity();
 
 	/* Call a no-argument String method on the activity. */
