@@ -43,6 +43,9 @@ if(WIN32)
               "arch/Sound/RageSoundDriver_DSound_Software.h"
               "arch/Sound/RageSoundDriver_WaveOut.h"
               "arch/Sound/RageSoundDriver_WDMKS.h")
+elseif(ANDROID)
+  list(APPEND SMDATA_ARCH_SOUND_SRC "arch/Sound/RageSoundDriver_AAudio.cpp")
+  list(APPEND SMDATA_ARCH_SOUND_HPP "arch/Sound/RageSoundDriver_AAudio.h")
 elseif(APPLE)
   list(APPEND SMDATA_ARCH_SOUND_SRC "arch/Sound/RageSoundDriver_AU.mm")
   list(APPEND SMDATA_ARCH_SOUND_HPP "arch/Sound/RageSoundDriver_AU.h")
@@ -90,6 +93,11 @@ list(APPEND SMDATA_ARCH_MOVIE_TEXTURE_HPP
             "arch/MovieTexture/MovieTexture_Generic.h"
             "arch/MovieTexture/MovieTexture_Null.h")
 
+if(NOT WITH_FFMPEG)
+  list(REMOVE_ITEM SMDATA_ARCH_MOVIE_TEXTURE_SRC "arch/MovieTexture/MovieTexture_FFMpeg.cpp")
+  list(REMOVE_ITEM SMDATA_ARCH_MOVIE_TEXTURE_HPP "arch/MovieTexture/MovieTexture_FFMpeg.h")
+endif()
+
 source_group("Arch Specific\\\\Movie Texture"
              FILES
              ${SMDATA_ARCH_MOVIE_TEXTURE_SRC}
@@ -132,6 +140,11 @@ if(WIN32)
               "arch/LowLevelWindow/LowLevelWindow_Win32.cpp")
   list(APPEND SMDATA_ARCH_LOWLEVEL_HPP
               "arch/LowLevelWindow/LowLevelWindow_Win32.h")
+elseif(ANDROID)
+  list(APPEND SMDATA_ARCH_LOWLEVEL_SRC
+              "arch/LowLevelWindow/LowLevelWindow_Android.cpp")
+  list(APPEND SMDATA_ARCH_LOWLEVEL_HPP
+              "arch/LowLevelWindow/LowLevelWindow_Android.h")
 elseif(APPLE)
   list(APPEND SMDATA_ARCH_LOWLEVEL_SRC
               "arch/LowLevelWindow/LowLevelWindow_MacOSX.mm")
@@ -161,7 +174,10 @@ if(WIN32)
     APPEND SMDATA_ARCH_LOADING_HPP "arch/LoadingWindow/LoadingWindow_Win32.h")
 else()
   list(APPEND SMDATA_ARCH_LOADING_HPP "arch/LoadingWindow/LoadingWindow_Null.h")
-  if(APPLE)
+  if(ANDROID)
+    list(APPEND SMDATA_ARCH_LOADING_HPP
+                "arch/LoadingWindow/LoadingWindow_Android.h")
+  elseif(APPLE)
     list(APPEND SMDATA_ARCH_LOADING_SRC
                 "arch/LoadingWindow/LoadingWindow_MacOSX.mm")
     list(APPEND SMDATA_ARCH_LOADING_HPP
@@ -278,6 +294,11 @@ if(WIN32)
     list(APPEND SMDATA_ARCH_INPUT_HPP
                 "arch/InputHandler/InputHandler_SextetStream.h")
   endif()
+elseif(ANDROID)
+  list(APPEND SMDATA_ARCH_INPUT_SRC
+              "arch/InputHandler/InputHandler_Android.cpp")
+  list(APPEND SMDATA_ARCH_INPUT_HPP
+              "arch/InputHandler/InputHandler_Android.h")
 elseif(APPLE)
   list(APPEND SMDATA_ARCH_INPUT_SRC
               "arch/InputHandler/InputHandler_MacOSX_HID.mm")
@@ -332,14 +353,17 @@ list(APPEND SMDATA_ARCH_HOOKS_HPP "arch/ArchHooks/ArchHooks.h")
 
 if(NOT APPLE)
   list(APPEND SMDATA_ARCH_HOOKS_SRC "arch/ArchHooks/ArchHooksUtil.cpp")
-  if(WIN32)
+  if(ANDROID)
+    list(APPEND SMDATA_ARCH_HOOKS_SRC "arch/ArchHooks/ArchHooks_Android.cpp")
+    list(APPEND SMDATA_ARCH_HOOKS_HPP "arch/ArchHooks/ArchHooks_Android.h")
+  elseif(WIN32)
     list(APPEND SMDATA_ARCH_HOOKS_SRC "arch/ArchHooks/ArchHooks_Win32.cpp"
                 "arch/ArchHooks/ArchHooks_Win32Static.cpp")
     list(APPEND SMDATA_ARCH_HOOKS_HPP "arch/ArchHooks/ArchHooks_Win32.h")
-  else(WIN32)
+  else()
     list(APPEND SMDATA_ARCH_HOOKS_SRC "arch/ArchHooks/ArchHooks_Unix.cpp")
     list(APPEND SMDATA_ARCH_HOOKS_HPP "arch/ArchHooks/ArchHooks_Unix.h")
-  endif(WIN32)
+  endif()
 else(NOT APPLE)
   list(APPEND SMDATA_ARCH_HOOKS_SRC "arch/ArchHooks/ArchHooks_MacOSX.mm")
   list(APPEND SMDATA_ARCH_HOOKS_HPP "arch/ArchHooks/ArchHooks_MacOSX.h")

@@ -1,0 +1,37 @@
+{
+  "name": "stepmania-android",
+  "build": { "dockerfile": "Dockerfile" },
+  "runArgs": ["--platform=linux/amd64", "--add-host=host.docker.internal:host-gateway"],
+  "hostRequirements": { "cpus": 8, "memory": "12gb", "storage": "64gb" },
+
+  // Keep caches and build output in Docker volumes: compiling through a
+  // Windows bind mount is very slow, and Build/ is already gitignored.
+  "mounts": [
+    "source=stepmania-build,target=${containerWorkspaceFolder}/Build,type=volume",
+    "source=stepmania-gradle,target=/home/vscode/.gradle,type=volume",
+    "source=stepmania-ccache,target=/home/vscode/.ccache,type=volume"
+  ],
+  "containerEnv": {
+    "CCACHE_DIR": "/home/vscode/.ccache",
+    "CCACHE_MAXSIZE": "20G",
+    // Use the adb server on the host (start it with: adb -a nodaemon server start)
+    "ADB_SERVER_SOCKET": "tcp:host.docker.internal:5037"
+  },
+  "postCreateCommand": "sudo chown -R vscode ${containerWorkspaceFolder}/Build /home/vscode/.gradle /home/vscode/.ccache && git submodule update --init --recursive",
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "llvm-vs-code-extensions.vscode-clangd",
+        "ms-vscode.cmake-tools",
+        "vadimcn.vscode-lldb",
+        "vscjava.vscode-java-pack",
+        "sumneko.lua"
+      ],
+      "settings": {
+        "cmake.buildDirectory": "${workspaceFolder}/Build/linux-${buildType}",
+        "cmake.generator": "Unix Makefiles"
+      }
+    }
+  }
+}

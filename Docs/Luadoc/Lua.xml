@@ -2379,6 +2379,7 @@
 			<EnumValue name='&apos;EffectMode_Screen&apos;' value='7'/>
 			<EnumValue name='&apos;EffectMode_YUYV422&apos;' value='8'/>
 			<EnumValue name='&apos;EffectMode_DistanceField&apos;' value='9'/>
+			<EnumValue name='&apos;EffectMode_YUV420&apos;' value='10'/>
 		</Enum>
 		<Enum name='FailType'>
 			<EnumValue name='&apos;FailType_Immediate&apos;' value='0'/>

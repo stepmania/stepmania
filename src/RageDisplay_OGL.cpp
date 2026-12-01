@@ -410,6 +410,7 @@ static GLhandleARB g_hHardMixShader = 0;
 static GLhandleARB g_hOverlayShader = 0;
 static GLhandleARB g_hScreenShader = 0;
 static GLhandleARB g_hYUYV422Shader = 0;
+static GLhandleARB g_hYUV420Shader = 0;
 static GLhandleARB g_gShellShader = 0;
 static GLhandleARB g_gCelShader = 0;
 static GLhandleARB g_gDistanceFieldShader = 0;
@@ -438,6 +439,7 @@ void InitShaders()
 	g_hOverlayShader		= LoadShader( GL_FRAGMENT_SHADER_ARB, "Data/Shaders/GLSL/Overlay.frag", asDefines );
 	g_hScreenShader		= LoadShader( GL_FRAGMENT_SHADER_ARB, "Data/Shaders/GLSL/Screen.frag", asDefines );
 	g_hYUYV422Shader		= LoadShader( GL_FRAGMENT_SHADER_ARB, "Data/Shaders/GLSL/YUYV422.frag", asDefines );
+	g_hYUV420Shader		= LoadShader( GL_FRAGMENT_SHADER_ARB, "Data/Shaders/GLSL/YUV420.frag", asDefines );
 
 	// Bind attributes.
 	if (g_bTextureMatrixShader)
@@ -1811,6 +1813,9 @@ void RageDisplay_Legacy::SetEffectMode( EffectMode effect )
 		case EffectMode_YUYV422:
 			hShader = g_hYUYV422Shader;
 			break;
+		case EffectMode_YUV420:
+			hShader = g_hYUV420Shader;
+			break;
 		case EffectMode_DistanceField:
 			hShader = g_gDistanceFieldShader;
 		default:
@@ -1826,12 +1831,19 @@ void RageDisplay_Legacy::SetEffectMode( EffectMode effect )
 	glUniform1iARB( iTexture1, 0 );
 	glUniform1iARB( iTexture2, 1 );
 
-	if (effect == EffectMode_YUYV422)
+	if (effect == EffectMode_YUYV422 || effect == EffectMode_YUV420)
 	{
 		GLint iTextureWidthUniform = glGetUniformLocationARB( hShader, "TextureWidth" );
 		GLint iWidth;
 		glGetTexLevelParameteriv( GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &iWidth );
 		glUniform1iARB( iTextureWidthUniform, iWidth );
+	}
+	if (effect == EffectMode_YUV420)
+	{
+		GLint iTextureHeightUniform = glGetUniformLocationARB( hShader, "TextureHeight" );
+		GLint iHeight;
+		glGetTexLevelParameteriv( GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &iHeight );
+		glUniform1iARB( iTextureHeightUniform, iHeight );
 	}
 
 	DebugAssertNoGLError();
@@ -1859,6 +1871,8 @@ bool RageDisplay_Legacy::IsEffectModeSupported( EffectMode effect )
 			return g_hScreenShader != 0;
 		case EffectMode_YUYV422:
 			return g_hYUYV422Shader != 0;
+		case EffectMode_YUV420:
+			return g_hYUV420Shader != 0;
 		case EffectMode_DistanceField:
 			return g_gDistanceFieldShader != 0;
 		default:

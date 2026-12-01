@@ -23,6 +23,10 @@ public:
 
 	void DeleteFileWhenFinished() { m_bFileOwned = true; }
 
+	/* Only expose entries under sPrefix (e.g. "assets/"), with the prefix removed.
+	 * Call before Load(). */
+	void SetPathPrefix( const RString &sPrefix ) { m_sPrefix = sPrefix; }
+
 	/* Lower-level access: */
 	enum ZipCompressionMethod { STORED = 0, DEFLATED = 8 };
 	struct FileInfo
@@ -49,6 +53,7 @@ private:
 	std::vector<FileInfo *> m_pFiles;
 
 	RString m_sPath;
+	RString m_sPrefix;
 	RString m_sComment;
 
 	/* Open() must be threadsafe.  Mutex access to "zip", since we seek

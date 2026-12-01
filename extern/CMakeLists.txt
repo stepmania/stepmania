@@ -1,5 +1,7 @@
 include(CMakeProject-lua.cmake)
-include(CMakeProject-glew.cmake)
+if(NOT SM_NATIVE_GLES2) # Native OpenGL ES builds don't use GLEW.
+  include(CMakeProject-glew.cmake)
+endif()
 include(CMakeProject-json.cmake)
 include(CMakeProject-mad.cmake)
 include(CMakeProject-zlib.cmake)

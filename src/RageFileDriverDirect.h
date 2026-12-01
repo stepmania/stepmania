@@ -32,6 +32,9 @@ public:
 
 /** @brief This driver handles direct file access. */
 
+/* Open a file by its OS path, outside of any mount, for reading. */
+RageFileBasic *OpenOSFileForReading( const RString &sPath, int &iError );
+
 class RageFileObjDirect: public RageFileObj
 {
 public:

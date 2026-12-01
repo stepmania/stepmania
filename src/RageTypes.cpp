@@ -187,7 +187,9 @@ static const char *EffectModeNames[] =
 
 	"YUYV422",
 	/* Draws a graphic from a signed distance field. */
-	"DistanceField"
+	"DistanceField",
+	/* Converts the packed 4:2:0 movie frames from MovieTexture_Generic. */
+	"YUV420"
 };
 XToString( EffectMode );
 LuaXType( EffectMode );

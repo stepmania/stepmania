@@ -110,6 +110,11 @@ set_property(TARGET "mbedtls" PROPERTY FOLDER "External Libraries")
 set_property(TARGET "mbedcrypto" PROPERTY FOLDER "External Libraries")
 set_property(TARGET "mbedx509" PROPERTY FOLDER "External Libraries")
 target_link_libraries("ixwebsocket" mbedtls mbedcrypto mbedx509)
+if(ANDROID AND ANDROID_ABI STREQUAL "x86")
+  # mbedtls' AES-NI code insists on these for 32-bit x86. It checks CPUID at
+  # runtime before using the instructions, so older CPUs are still fine.
+  target_compile_options("mbedcrypto" PRIVATE "-mpclmul" "-msse2" "-maes")
+endif()
 
 target_compile_definitions("ixwebsocket" PRIVATE IXWEBSOCKET_USE_ZLIB)
 

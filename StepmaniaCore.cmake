@@ -35,6 +35,12 @@ else()
   set(MACOSX FALSE)
 endif()
 
+# The NDK toolchain sets ANDROID; CMAKE_SYSTEM_NAME is "Android" so LINUX stays
+# FALSE and the Linux desktop drivers (X11, ALSA, GTK...) are not pulled in.
+if(NOT ANDROID)
+  set(ANDROID FALSE)
+endif()
+
 if(CMAKE_SYSTEM_NAME MATCHES "BSD")
   set(BSD TRUE)
 else()
@@ -163,7 +169,9 @@ find_package(Iconv)
 find_package(Threads)
 if(${Threads_FOUND})
   set(HAS_PTHREAD TRUE)
-  list(APPEND CMAKE_REQUIRED_LIBRARIES pthread)
+  if(NOT ANDROID) # pthreads are part of bionic's libc
+    list(APPEND CMAKE_REQUIRED_LIBRARIES pthread)
+  endif()
   check_symbol_exists(pthread_mutex_timedlock pthread.h
                       HAVE_PTHREAD_MUTEX_TIMEDLOCK)
   check_symbol_exists(pthread_cond_timedwait pthread.h
@@ -261,6 +269,12 @@ elseif(MACOSX)
       "Neither NASM nor YASM were found. Please install at least one of them."
     )
   endif()
+elseif(ANDROID)
+  # Everything platform specific comes from the NDK (EGL, GLESv2, AAudio,
+  # android, log), so there is nothing to find here except ffmpeg.
+  if(WITH_FFMPEG)
+    include("${SM_CMAKE_DIR}/SetupFfmpeg.cmake")
+  endif()
 elseif(LINUX OR BSD)
   if(WITH_GTK3)
     find_package("GTK3" 2.0)
@@ -343,8 +357,14 @@ elseif(LINUX OR BSD)
 
   include("${SM_CMAKE_DIR}/SetupFfmpeg.cmake")
 
-  set(OpenGL_GL_PREFERENCE GLVND)
-  find_package(OpenGL REQUIRED)
+  if(SM_NATIVE_GLES2)
+    find_library(SM_EGL_LIBRARY EGL REQUIRED)
+    find_library(SM_GLESV2_LIBRARY GLESv2 REQUIRED)
+    find_path(SM_GLES2_INCLUDE_DIR GLES2/gl2.h REQUIRED)
+  else()
+    set(OpenGL_GL_PREFERENCE GLVND)
+    find_package(OpenGL REQUIRED)
+  endif()
 
   find_package(Libusb)
   if(NOT LIBUSB_FOUND)

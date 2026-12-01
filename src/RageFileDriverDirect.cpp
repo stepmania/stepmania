@@ -97,6 +97,11 @@ static RageFileObjDirect *MakeFileObjDirect( RString sPath, int iMode, int &iErr
 	return new RageFileObjDirect( sPath, iFD, iMode );
 }
 
+RageFileBasic *OpenOSFileForReading( const RString &sPath, int &iError )
+{
+	return MakeFileObjDirect( sPath, RageFile::READ, iError );
+}
+
 RageFileBasic *RageFileDriverDirect::Open( const RString &sPath_, int iMode, int &iError )
 {
 	if( m_sRoot == "(empty)" )

@@ -9,6 +9,9 @@
 #include "ScreenDimensions.h"
 #include "InputEventPlus.h"
 #include "LocalizedString.h"
+#if defined(ANDROID)
+#include "arch/InputHandler/InputHandler_Android.h"
+#endif
 
 #include <cstddef>
 #include <vector>
@@ -528,6 +531,9 @@ bool ScreenMapControllers::Input( const InputEventPlus &input )
 			bHandled = true;
 			break;
 		case KEY_ESC: // Quit the screen.
+#if defined(ANDROID)
+		case InputHandler_Android::BACK_KEY: // so it can be left without a keyboard
+#endif
 			ExitAction();
 			bHandled = true;
 			break;

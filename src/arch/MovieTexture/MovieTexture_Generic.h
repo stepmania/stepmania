@@ -4,7 +4,6 @@
 #include "MovieTexture.h"
 
 #include <cstdint>
-#include <thread>
 
 class FFMpeg_Helper;
 struct RageSurface;
@@ -15,67 +14,76 @@ class Sprite;
 enum MovieDecoderPixelFormatYCbCr
 {
 	PixelFormatYCbCr_YUYV422,
+	/* 4:2:0 planes packed into an RGBA8 surface, four samples per pixel:
+	 * every pair of luma rows is followed by one row of interleaved Cb/Cr
+	 * samples, so the surface is width/4 x height*3/2.  Converted to RGB by
+	 * EffectMode_YUV420. */
+	PixelFormatYCbCr_YUV420,
 	NUM_PixelFormatYCbCr,
 	PixelFormatYCbCr_Invalid
 };
 
+/* A decoded frame, ready to upload: pPixels is laid out like the surface
+ * returned by MovieDecoder::CreateCompatibleSurface. */
+struct MovieFrame
+{
+	float fTimestamp = 0;	// seconds; the first frame is always 0
+	float fDuration = 0;	// seconds
+	bool bLoopStart = false;	// the first frame after the movie looped
+	std::uint8_t *pPixels = nullptr;
+};
 
+/* Decodes and converts frames on its own thread, into a small queue that
+ * the texture consumes from the main thread. */
 class MovieDecoder
 {
 public:
 	virtual ~MovieDecoder() { }
 
 	virtual RString Open( RString sFile ) = 0;
+	/* Stops decoding.  Called before the decoder is deleted. */
 	virtual void Close() = 0;
-	virtual void Rewind() = 0;
-
-	// Decode the next frame.
-	// Return 1 on success, 0 on EOF, -1 on fatal error, -2 on cancel.
-	virtual int DecodeNextFrame() = 0;
-	virtual int DecodeMovie() = 0;
-
-	// Returns true if the frame we want to display has been decoded already.
-	virtual bool IsCurrentFrameReady() = 0;
 
 	/*
-	 * Get the currently-decoded frame.
+	 * Choose the output format and create a surface describing it.  This
+	 * should be a surface which is realtime-compatible with DISPLAY, and
+	 * should attempt to obey bPreferHighColor.
+	 *
+	 * If DISPLAY supports the EffectMode_YUV420 or EffectMode_YUYV422 effect,
+	 * this may be a packed YUV surface; if used, set fmtout.
 	 */
-	virtual bool GetFrame( RageSurface *pOut ) = 0;
+	virtual RageSurface *CreateCompatibleSurface( bool bPreferHighColor, MovieDecoderPixelFormatYCbCr &fmtout ) = 0;
 
-	// Returns true if the frame should be skipped.
-	virtual bool SkipNextFrame() = 0;
+	/* The dimensions of the output image, in pixels (before aspect ratio
+	 * adjustments).  Final once CreateCompatibleSurface has been called. */
+	virtual int GetWidth() const = 0;
+	virtual int GetHeight() const = 0;
 
-	/* Return the dimensions of the image, in pixels (before aspect ratio
-	 * adjustments). */
-	virtual int GetWidth() const  = 0;
-	virtual int GetHeight() const  = 0;
+	/* The movie's own size.  Movies may be decoded smaller than this, but
+	 * the texture still reports this size, so actors don't change size. */
+	virtual int GetSourceWidth() const { return GetWidth(); }
+	virtual int GetSourceHeight() const { return GetHeight(); }
 
 	/* Return the aspect ratio of a pixel in the image.  Usually 1. */
 	virtual float GetSourceAspectRatio() const { return 1.0f; }
 
-	/*
-	 * Create a surface acceptable to pass to GetFrame.  This should be
-	 * a surface which is realtime-compatible with DISPLAY, and should
-	 * attempt to obey bPreferHighColor.  The given size will usually be
-	 * the next power of two higher than GetWidth/GetHeight, but on systems
-	 * with limited texture resolution, may be smaller.
-	 *
-	 * If DISPLAY supports the EffectMode_YUYV422 blend mode, this may be
-	 * a packed-pixel YUV surface.  UYVY maps to RGBA, respectively.  If
-	 * used, set fmtout.
-	 */
-	virtual RageSurface *CreateCompatibleSurface( int iTextureWidth, int iTextureHeight, bool bPreferHighColor, MovieDecoderPixelFormatYCbCr &fmtout ) = 0;
+	/* For PixelFormatYCbCr_YUV420: the color matrix and range of the samples. */
+	virtual void GetYUVColorInfo( bool &bBT709, bool &bFullRange ) const { bBT709 = false; bFullRange = false; }
 
-	/* The following functions return information about the current frame,
-	 * decoded by the last successful call to GetFrame, and will never be
-	 * called before that. */
+	/* Start decoding in the background.  Waits for the first frame; returns
+	 * false if the movie couldn't be decoded at all. */
+	virtual bool Start() = 0;
 
-	/* Get the timestamp, in seconds, when the current frame should be
-	 * displayed.  The first frame will always be 0. */
-	virtual float GetTimestamp() const = 0;
+	/* Frames ready for display, in order.  iIndex 0 is the oldest. Returns
+	 * nullptr if fewer than iIndex+1 frames are ready.  The frame stays valid
+	 * until it's popped. */
+	virtual MovieFrame *PeekFrame( int iIndex = 0 ) = 0;
+	virtual void PopFrame() = 0;
 
-	// Cancels the decoding of the movie.
-	virtual void Cancel() = 0;
+	virtual void SetLooping( bool bLoop ) = 0;
+
+	/* Restart from the first frame.  Frames already queued are discarded. */
+	virtual void Rewind() = 0;
 };
 
 
@@ -98,15 +106,13 @@ public:
 	// be displayed 5.9 seconds into the movie).
 	virtual void UpdateMovie( float fSeconds );
 	virtual void SetPlaybackRate( float fRate ) { m_fRate = fRate; }
-	void SetLooping( bool bLooping=true ) { m_bLoop = bLooping; }
+	void SetLooping( bool bLooping=true );
 	std::uintptr_t GetTexHandle() const;
 
 	static EffectMode GetEffectMode( MovieDecoderPixelFormatYCbCr fmt );
 
 private:
 	MovieDecoder *m_pDecoder;
-
-	std::unique_ptr<std::thread> decoding_thread;
 
 	float m_fRate;
 	bool m_bLoop;
@@ -125,14 +131,14 @@ private:
 
 	/* The time the movie is actually at: */
 	float m_fClock;
+	/* When the frame on screen stops being current. */
+	float m_fShownFrameEnd = 0;
+	bool m_bShownFrame = false;
 
-	void UpdateFrame();
+	void UploadFrame( const MovieFrame &frame );
 
 	void CreateTexture();
 	void DestroyTexture();
-
-	bool DecodeFrame();
-	float CheckFrameTime();
 };
 
 #endif

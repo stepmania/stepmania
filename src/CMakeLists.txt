@@ -42,7 +42,7 @@ list(APPEND SMDATA_ALL_FILES_HPP
             ${SMDATA_OS_HPP}
             ${SMDATA_FILE_TYPES_HPP})
 
-if(NOT APPLE)
+if(NOT APPLE AND NOT ANDROID)
   list(APPEND SMDATA_ALL_FILES_SRC "Main.cpp")
   source_group("" FILES "Main.cpp")
 endif()
@@ -59,7 +59,11 @@ else()
   set(SM_NAME_RELWITHDEBINFO "stepmania-release-symbols")
 endif()
 
-if(APPLE)
+if(ANDROID)
+  # NativeActivity loads the game as libStepMania.so and calls android_main.
+  add_library("${SM_EXE_NAME}" SHARED ${SMDATA_ALL_FILES_SRC}
+              ${SMDATA_ALL_FILES_HPP})
+elseif(APPLE)
   add_executable("${SM_EXE_NAME}"
                  MACOSX_BUNDLE
                  ${SMDATA_ALL_FILES_SRC}
@@ -89,6 +93,13 @@ set_property(TARGET "${SM_EXE_NAME}" PROPERTY CXX_STANDARD 17)
 set_property(TARGET "${SM_EXE_NAME}" PROPERTY CXX_STANDARD_REQUIRED ON)
 set_property(TARGET "${SM_EXE_NAME}" PROPERTY CXX_EXTENSIONS ON)
 
+if(ANDROID)
+  # The Java side loads this by a fixed name regardless of build type.
+  foreach(sm_cfg RELEASE DEBUG MINSIZEREL RELWITHDEBINFO)
+    set("SM_NAME_${sm_cfg}" "StepMania")
+  endforeach()
+endif()
+
 set_target_properties("${SM_EXE_NAME}"
                       PROPERTIES OUTPUT_NAME "${SM_NAME_RELEASE}"
                                  RELEASE_OUTPUT_NAME "${SM_NAME_RELEASE}"
@@ -115,6 +126,22 @@ target_compile_definitions("${SM_EXE_NAME}" PRIVATE $<$<CONFIG:Release>:RELEASE>
 target_compile_definitions("${SM_EXE_NAME}" PRIVATE $<$<CONFIG:MinSizeRel>:MINSIZEREL>)
 target_compile_definitions("${SM_EXE_NAME}" PRIVATE
                            $<$<CONFIG:RelWithDebInfo>:RELWITHDEBINFO>)
+
+# Makes "gles2" available in the VideoRenderers preference (see StepMania.cpp).
+if(SM_NATIVE_GLES2 OR WITH_GLES2)
+  target_compile_definitions("${SM_EXE_NAME}" PRIVATE SUPPORT_GLES2)
+endif()
+# A real OpenGL ES API (ES headers, EGL) instead of desktop OpenGL and GLEW.
+if(SM_NATIVE_GLES2)
+  target_compile_definitions("${SM_EXE_NAME}" PRIVATE SM_NATIVE_GLES2)
+endif()
+
+# 32-bit Linux (e.g. Raspberry Pi OS armhf): 64-bit file offsets and inode
+# numbers, for files over 2 GB and for readdir() on filesystems whose inode
+# numbers or directory offsets don't fit in 32 bits.
+if(LINUX AND NOT ANDROID AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+  target_compile_definitions("${SM_EXE_NAME}" PRIVATE _FILE_OFFSET_BITS=64)
+endif()
 
 # For Apple Clang, CMAKE_<LANG>_COMPILER_ID will be set to AppleClang instead of Clang.
 if (POLICY CMP0025)
@@ -143,6 +170,8 @@ if(WITH_SSE2)
     set(SM_COMPILE_FLAGS "${SM_COMPILE_FLAGS} -msse2")
   elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
     set(SM_COMPILE_FLAGS "${SM_COMPILE_FLAGS} -mtune=cortex-a72")
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+    # 32-bit ARM: the toolchain chooses the FPU/NEON flags.
   else()
     message("Unrecognized host processor type")
   endif()
@@ -189,6 +218,26 @@ if(WIN32)
         "${SM_PROGRAM_DIR}/$<$<CONFIG:DEBUG>:${SM_NAME_DEBUG}>$<$<CONFIG:MINSIZEREL>:${SM_NAME_MINSIZEREL}>$<$<CONFIG:RELWITHDEBINFO>:${SM_NAME_RELWITHDEBINFO}>$<$<CONFIG:RELEASE>:${SM_NAME_RELEASE}>.vdi"
       COMMENT "Generating file to allow for easier stack traces.")
   endif()
+elseif(ANDROID)
+  target_compile_definitions("${SM_EXE_NAME}" PRIVATE UNIX HAVE_LIBPTHREAD)
+  if(WITH_FFMPEG)
+    target_compile_definitions("${SM_EXE_NAME}" PRIVATE HAVE_FFMPEG)
+  endif()
+  if(ANDROID_ABI STREQUAL "x86_64")
+    target_compile_definitions("${SM_EXE_NAME}" PRIVATE CPU_X86_64)
+  elseif(ANDROID_ABI STREQUAL "x86")
+    target_compile_definitions("${SM_EXE_NAME}" PRIVATE CPU_X86)
+  elseif(ANDROID_ABI STREQUAL "arm64-v8a")
+    target_compile_definitions("${SM_EXE_NAME}" PRIVATE CPU_AARCH64)
+  endif()
+  # ANativeActivity_onCreate is the only entry point the system needs.
+  # Hiding the static libraries' symbols also lets ffmpeg's x86 assembly use
+  # PC-relative references to its constants, which lld rejects for exported
+  # (preemptible) symbols in a shared library.
+  set_property(TARGET "${SM_EXE_NAME}" APPEND_STRING PROPERTY LINK_FLAGS
+               " -u ANativeActivity_onCreate -Wl,--exclude-libs,ALL -Wl,-Bsymbolic -Wl,--build-id=sha1")
+  target_include_directories("${SM_EXE_NAME}" PRIVATE
+                             "${ANDROID_NDK}/sources/android/native_app_glue")
 elseif(APPLE)
   # TODO should we set CRASH_HANDLER and other things like LINUX does below? Why is that logic specfic to LINUX?
   target_compile_definitions("${SM_EXE_NAME}" PRIVATE BACKTRACE_METHOD_X86_DARWIN)
@@ -292,6 +341,9 @@ else() # Linux
     elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
       message("Host processor is 64bit ARM")
       target_compile_definitions("${SM_EXE_NAME}" PRIVATE CPU_AARCH64)
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+      message("Host processor is 32bit ARM")
+      target_compile_definitions("${SM_EXE_NAME}" PRIVATE CPU_ARM)
     else()
       message("Unrecognized host processor type")
     endif()
@@ -330,7 +382,6 @@ endif()
 
 list(APPEND SMDATA_LINK_LIB "mad"
                             "pcre"
-                            "glew"
                             "tomcrypt"
                             "tommath"
                             "jpeg"
@@ -342,7 +393,20 @@ list(APPEND SMDATA_LINK_LIB "mad"
                             "ogg"
                             "ixwebsocket")
 
-if(WIN32)
+if(NOT SM_NATIVE_GLES2)
+  list(APPEND SMDATA_LINK_LIB "glew")
+endif()
+
+if(ANDROID)
+  if(WITH_FFMPEG)
+    list(APPEND SMDATA_LINK_LIB
+                "${SM_FFMPEG_LIB}/libavformat.a"
+                "${SM_FFMPEG_LIB}/libavcodec.a"
+                "${SM_FFMPEG_LIB}/libswscale.a"
+                "${SM_FFMPEG_LIB}/libavutil.a")
+  endif()
+  list(APPEND SMDATA_LINK_LIB "android" "log" "EGL" "GLESv2" "aaudio" "dl" "m")
+elseif(WIN32)
   list(APPEND SMDATA_LINK_LIB
               # The misc libraries are here.
               "${LIB_SWSCALE}"
@@ -403,9 +467,12 @@ else() # Unix / Linux TODO: Remember to find and locate the zip archive files.
               "${SM_FFMPEG_LIB}/libavutil.a")
 
   list(REMOVE_ITEM SMDATA_LINK_LIB "zlib")
-  list(APPEND SMDATA_LINK_LIB "zlib"
-                              ${CMAKE_DL_LIBS}
-                              "${OPENGL_LIBRARY}")
+  list(APPEND SMDATA_LINK_LIB "zlib" ${CMAKE_DL_LIBS})
+  if(SM_NATIVE_GLES2)
+    list(APPEND SMDATA_LINK_LIB "${SM_EGL_LIBRARY}" "${SM_GLESV2_LIBRARY}")
+  else()
+    list(APPEND SMDATA_LINK_LIB "${OPENGL_LIBRARY}")
+  endif()
 
   if(GTK3_FOUND)
     list(APPEND SMDATA_LINK_LIB "${GTK3_LIBRARIES}")
@@ -449,8 +516,16 @@ target_link_libraries("${SM_EXE_NAME}" ${SMDATA_LINK_LIB})
 
 list(APPEND SM_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
             "${SM_GENERATED_SRC_DIR}")
+if(WITH_GLES2_NATIVE)
+  list(APPEND SM_INCLUDE_DIRS "${SM_GLES2_INCLUDE_DIR}")
+endif()
 
-if(APPLE)
+if(ANDROID)
+  if(WITH_FFMPEG)
+    add_dependencies("${SM_EXE_NAME}" "ffmpeg")
+    list(APPEND SM_INCLUDE_DIRS "${SM_FFMPEG_INCLUDE}")
+  endif()
+elseif(APPLE)
   list(APPEND SM_INCLUDE_DIRS "archutils/Unix")
 
   add_dependencies("${SM_EXE_NAME}" "ffmpeg")
@@ -507,7 +582,9 @@ else()
   if(LINUX)
     install(FILES "${SM_ROOT_DIR}/stepmania.desktop"
             DESTINATION "${SM_INSTALL_DESTINATION}")
-    install(PROGRAMS "${SM_ROOT_DIR}/Installer/setup.sh" DESTINATION ".")
+    if(EXISTS "${SM_ROOT_DIR}/Installer/setup.sh")
+      install(PROGRAMS "${SM_ROOT_DIR}/Installer/setup.sh" DESTINATION ".")
+    endif()
   endif()
 endif()
 install(DIRECTORY "${SM_ROOT_DIR}/Announcers"

@@ -246,7 +246,7 @@ bool GetThreadBacktraceContext( std::uint64_t ThreadID, BacktraceContext *ctx )
 	ctx->PC = (void *)ptrace( PTRACE_PEEKUSER, pid_t(ThreadID), (void *)(PT_NIP<<2), 0 );
 	if( errno )
 		return false;
-#elif defined(CPU_AARCH64)
+#elif defined(CPU_AARCH64) || defined(CPU_ARM)
 	// NYI
 	return false;
 #else

@@ -8,6 +8,9 @@
 #include "PrefsManager.h"
 #include "RageInput.h"
 #include "SpecialFiles.h"
+#if defined(ANDROID)
+#include "arch/InputHandler/InputHandler_Android.h"
+#endif
 #include "LocalizedString.h"
 #include "arch/Dialog/Dialog.h"
 
@@ -624,9 +627,60 @@ void InputMapper::ApplyMapping( const std::vector<AutoMappingEntry> &vMmaps, Gam
 		GameInput gi( map_gc, iter.m_gb );
 		int iSlot = MappedButtons[gi];
 		++MappedButtons[gi];
+		/* Slot 2 holds the built-in keyboard defaults (see
+		 * AddDefaultMappingsForCurrentGameIfUnmapped); a third input for one
+		 * button would otherwise silently replace them. */
+		if( iSlot >= 2 )
+			++iSlot;
+		if( iSlot >= NUM_GAME_TO_DEVICE_SLOTS )
+			continue;
 		SetInputMap( di, gi, iSlot );//maps[k].iSlotIndex );
 	}
 }
+
+#if defined(ANDROID)
+/* Android reports every standard gamepad (Xbox, PlayStation, Switch Pro,
+ * generic Bluetooth pads...) with the same normalized layout, so one default
+ * mapping works for all of them. See InputHandler_Android for the button
+ * numbering: A=B1 B=B2 X=B3 Y=B4 L1=B5 R1=B6 Select=B7 Start=B8. */
+static std::vector<AutoMappingEntry> GetAndroidGamepadMapping( const RString &sGame )
+{
+	std::vector<AutoMappingEntry> v;
+	if( sGame.EqualsNoCase("dance") )
+	{
+		// D-pad, the face buttons (in a diamond) and the left stick are arrows.
+		v.push_back( AutoMappingEntry(0, JOY_HAT_LEFT,	DANCE_BUTTON_LEFT,	false) );
+		v.push_back( AutoMappingEntry(0, JOY_HAT_RIGHT,	DANCE_BUTTON_RIGHT,	false) );
+		v.push_back( AutoMappingEntry(0, JOY_HAT_UP,	DANCE_BUTTON_UP,	false) );
+		v.push_back( AutoMappingEntry(0, JOY_HAT_DOWN,	DANCE_BUTTON_DOWN,	false) );
+		v.push_back( AutoMappingEntry(1, JOY_BUTTON_3,	DANCE_BUTTON_LEFT,	false) );
+		v.push_back( AutoMappingEntry(1, JOY_BUTTON_2,	DANCE_BUTTON_RIGHT,	false) );
+		v.push_back( AutoMappingEntry(1, JOY_BUTTON_4,	DANCE_BUTTON_UP,	false) );
+		v.push_back( AutoMappingEntry(1, JOY_BUTTON_1,	DANCE_BUTTON_DOWN,	false) );
+		v.push_back( AutoMappingEntry(3, JOY_LEFT,	DANCE_BUTTON_LEFT,	false) );
+		v.push_back( AutoMappingEntry(3, JOY_RIGHT,	DANCE_BUTTON_RIGHT,	false) );
+		v.push_back( AutoMappingEntry(3, JOY_UP,	DANCE_BUTTON_UP,	false) );
+		v.push_back( AutoMappingEntry(3, JOY_DOWN,	DANCE_BUTTON_DOWN,	false) );
+		v.push_back( AutoMappingEntry(0, JOY_BUTTON_5,	DANCE_BUTTON_UPLEFT,	false) );
+		v.push_back( AutoMappingEntry(0, JOY_BUTTON_6,	DANCE_BUTTON_UPRIGHT,	false) );
+	}
+	else
+	{
+		// Other games: enough to get around the menus.
+		v.push_back( AutoMappingEntry(0, JOY_HAT_LEFT,	GAME_BUTTON_MENULEFT,	false) );
+		v.push_back( AutoMappingEntry(0, JOY_HAT_RIGHT,	GAME_BUTTON_MENURIGHT,	false) );
+		v.push_back( AutoMappingEntry(0, JOY_HAT_UP,	GAME_BUTTON_MENUUP,	false) );
+		v.push_back( AutoMappingEntry(0, JOY_HAT_DOWN,	GAME_BUTTON_MENUDOWN,	false) );
+		v.push_back( AutoMappingEntry(1, JOY_LEFT,	GAME_BUTTON_MENULEFT,	false) );
+		v.push_back( AutoMappingEntry(1, JOY_RIGHT,	GAME_BUTTON_MENURIGHT,	false) );
+		v.push_back( AutoMappingEntry(1, JOY_UP,	GAME_BUTTON_MENUUP,	false) );
+		v.push_back( AutoMappingEntry(1, JOY_DOWN,	GAME_BUTTON_MENUDOWN,	false) );
+	}
+	v.push_back( AutoMappingEntry(0, JOY_BUTTON_8,	GAME_BUTTON_START,	false) );
+	v.push_back( AutoMappingEntry(0, JOY_BUTTON_7,	GAME_BUTTON_BACK,	false) );
+	return v;
+}
+#endif
 
 void InputMapper::AutoMapJoysticksForCurrentGame()
 {
@@ -681,11 +735,13 @@ void InputMapper::AutoMapJoysticksForCurrentGame()
 	{
 		InputDevice id = device.id;
 		const RString &sDescription = device.sDesc;
+		bool bMatched = false;
 		for (AutoMappings const &mapping : vAutoMappings)
 		{
 			Regex regex( mapping.m_sDriverRegex );
 			if( !regex.Compare(sDescription) )
 				continue;	// driver names don't match
+			bMatched = true;
 
 			// We have a mapping for this joystick
 			GameController gc = (GameController)iNumJoysticksMapped;
@@ -700,6 +756,18 @@ void InputMapper::AutoMapJoysticksForCurrentGame()
 
 			iNumJoysticksMapped++;
 		}
+
+#if defined(ANDROID)
+		if( !bMatched && InputHandler_Android::IsStandardGamepad(id) && iNumJoysticksMapped < NUM_GameController )
+		{
+			GameController gc = (GameController)iNumJoysticksMapped;
+			LOG->Info( "Applying Android gamepad mapping #%d for device '%s'",
+				iNumJoysticksMapped+1, sDescription.c_str() );
+			Unmap( id );
+			ApplyMapping( GetAndroidGamepadMapping(m_pInputScheme->m_szName), gc, id );
+			iNumJoysticksMapped++;
+		}
+#endif
 	}
 }
 
@@ -914,6 +982,14 @@ void InputMapper::UpdateTempDItoGI()
 bool InputMapper::DeviceToGame( const DeviceInput &DeviceI, GameInput& GameI ) const
 {
 	GameI = g_tempDItoGI[DeviceI];
+#if defined(ANDROID)
+	/* A hidden default: Android's Back always goes back, unless the user has
+	 * mapped it to something else.  It isn't listed as a mapping, so it
+	 * can't be lost by remapping, and nothing is saved for it. */
+	if( GameI.controller == GameController_Invalid &&
+		DeviceI.device == DEVICE_KEYBOARD && DeviceI.button == InputHandler_Android::BACK_KEY )
+		GameI = GameInput( GameController_1, GAME_BUTTON_BACK );
+#endif
 	return GameI.controller != GameController_Invalid;
 }
 

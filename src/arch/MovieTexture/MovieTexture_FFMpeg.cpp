@@ -1,15 +1,40 @@
 #include "global.h"
 #include "MovieTexture_FFMpeg.h"
 
+#include "Preference.h"
 #include "RageDisplay.h"
 #include "RageLog.h"
 #include "RageUtil.h"
 #include "RageFile.h"
 #include "RageSurface.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
-#include <thread>
+#include <cstring>
+
+#if defined(ANDROID)
+#include "archutils/Android/AndroidGlue.h"
+namespace avcodec
+{
+	extern "C"
+	{
+#include <libavcodec/jni.h>
+	}
+}
+#endif
+
+/* Movies are scaled down while decoding to what's needed to cover a screen
+ * this tall (with the display's aspect ratio); 0 means the display itself.
+ * Decoding at a higher resolution than the screen only costs time and
+ * texture memory. */
+static Preference<int> g_iMovieMaxHeight( "MovieMaxHeight", 0 );
+
+#if defined(ANDROID)
+/* Decode HD movies with the device's hardware decoder (MediaCodec). */
+static Preference<bool> g_bMovieHardwareDecoding( "MovieHardwareDecoding", true );
+#endif
 
 static void FixLilEndian()
 {
@@ -112,300 +137,443 @@ RageSurface* RageMovieTextureDriver_FFMpeg::AVCodecCreateCompatibleSurface(int i
 MovieDecoder_FFMpeg::MovieDecoder_FFMpeg()
 {
 	FixLilEndian();
-
-	av_format_context_ = nullptr;
-	av_stream_ = nullptr;
-	current_packet_offset_ = -1;
-
-	Init();
+	base_pts_ = AV_NOPTS_VALUE;
 }
 
 MovieDecoder_FFMpeg::~MovieDecoder_FFMpeg()
 {
-	if (av_sws_context_)
-	{
-		avcodec::sws_freeContext(av_sws_context_);
-		av_sws_context_ = nullptr;
-	}
+	Close();
+
 	if (av_io_context_ != nullptr)
 	{
 		RageFile* file = (RageFile*)av_io_context_->opaque;
 		file->Close();
 		delete file;
-		avcodec::av_free(av_io_context_);
+		// avio may have replaced the buffer we gave it.
+		avcodec::av_freep(&av_io_context_->buffer);
+		avcodec::avio_context_free(&av_io_context_);
 	}
-	if (av_buffer_ != nullptr)
+	else if (av_buffer_ != nullptr)
 	{
 		avcodec::av_free(av_buffer_);
 	}
-	if (av_stream_codec_ != nullptr)
+}
+
+void MovieDecoder_FFMpeg::GetYUVColorInfo(bool& bBT709, bool& bFullRange) const
+{
+	bBT709 = bt709_;
+	bFullRange = full_range_;
+}
+
+/* A 32-bit mask selecting byte iByte of a pixel in memory, whatever the
+ * endianness. */
+static std::uint32_t MaskForByte(int iByte)
+{
+	std::uint8_t bytes[4] = { 0, 0, 0, 0 };
+	bytes[iByte] = 0xFF;
+	std::uint32_t mask;
+	memcpy(&mask, bytes, sizeof(mask));
+	return mask;
+}
+
+RageSurface* MovieDecoder_FFMpeg::CreateCompatibleSurface(bool bPreferHighColor, MovieDecoderPixelFormatYCbCr& fmtout)
+{
+	RageSurface* pSurface = nullptr;
+
+	/* Preferred: the 4:2:0 planes packed into an RGBA texture, converted by
+	 * a shader.  1.5 bytes per pixel, and no color conversion on the CPU. */
+	if (DISPLAY->IsEffectModeSupported(EffectMode_YUV420))
 	{
-		avcodec::avcodec_free_context(&av_stream_codec_);
+		// The layout needs the width to be a multiple of 4 and the height even.
+		const int iWidth = std::max(4, (out_width_ + 2) / 4 * 4);
+		const int iHeight = std::max(2, (out_height_ + 1) / 2 * 2);
+		const std::uint32_t masks[4] = { MaskForByte(0), MaskForByte(1), MaskForByte(2), MaskForByte(3) };
+		const int iMaxTextureSize = DISPLAY->GetMaxTextureSize();
+		const bool bFits = power_of_two(iWidth / 4) <= iMaxTextureSize &&
+			power_of_two(iHeight * 3 / 2) <= iMaxTextureSize;
+		if (bFits && DISPLAY->FindPixelFormat(32, masks[0], masks[1], masks[2], masks[3], true) != RagePixelFormat_Invalid)
+		{
+			out_width_ = iWidth;
+			out_height_ = iHeight;
+			out_yuv_ = PixelFormatYCbCr_YUV420;
+			av_pixel_format_ = avcodec::AV_PIX_FMT_NV12;
+			pSurface = CreateSurface(iWidth / 4, iHeight * 3 / 2, 32, masks[0], masks[1], masks[2], masks[3]);
+			fmtout = out_yuv_;
+			LOG->Trace("Texture pixel format: packed YUV 4:2:0 (%s, %s range)",
+				bt709_ ? "BT.709" : "BT.601", full_range_ ? "full" : "limited");
+		}
 	}
-	frame_buffer_.clear();
+
+	if (pSurface == nullptr)
+	{
+		// YUYV422 packs two pixels per texel.
+		out_width_ = std::max(2, (out_width_ + 1) / 2 * 2);
+		pSurface = RageMovieTextureDriver_FFMpeg::AVCodecCreateCompatibleSurface(out_width_, out_height_, bPreferHighColor, *ConvertValue<int>(&av_pixel_format_), fmtout);
+		out_yuv_ = fmtout;
+	}
+
+	out_pitch_ = pSurface->pitch;
+	out_rows_ = pSurface->h;
+	return pSurface;
 }
 
-void MovieDecoder_FFMpeg::Init()
+bool MovieDecoder_FFMpeg::Start()
 {
-	end_of_file_ = 0;
-	display_frame_num_ = 0;
-	total_frames_ = 0;
-	av_sws_context_ = nullptr;
-	av_io_context_ = nullptr;
-	av_buffer_ = nullptr;
+	ASSERT(out_pitch_ != 0); // CreateCompatibleSurface first
+
+	for (int i = 0; i < kNumSlots; ++i)
+	{
+		slot_pixels_[i].resize(static_cast<std::size_t>(out_pitch_) * out_rows_);
+		slot_frames_[i].pPixels = slot_pixels_[i].data();
+		free_.push_back(i);
+	}
+	av_packet_ = avcodec::av_packet_alloc();
+	av_frame_ = avcodec::av_frame_alloc();
+
+	thread_ = std::thread(&MovieDecoder_FFMpeg::DecodingThread, this);
+
+	// Wait for the first frame, so the texture has something in it.  Don't
+	// hang the game if the decoder is stuck, though.
+	using std::chrono::operator""s;
+	std::unique_lock<std::mutex> lock(mutex_);
+	cond_.wait_for(lock, 10s, [this] { return first_frame_done_ || finished_; });
+	if (!first_frame_done_ && !finished_)
+		LOG->Warn("Timed out waiting for the first movie frame");
+	return first_frame_done_ || !finished_;
 }
 
-float MovieDecoder_FFMpeg::GetTimestamp() const
+MovieFrame* MovieDecoder_FFMpeg::PeekFrame(int iIndex)
 {
-	// Always display the first frame.
-	if (display_frame_num_ == 0) {
-		return 0;
-	}
-
-	// In a logical situation, this means that display is outpacing decoding.
-	if (display_frame_num_ >= static_cast<int>(frame_buffer_.size())) {
-		return 0;
-	}
-	return frame_buffer_[display_frame_num_]->frame_timestamp;
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (iIndex >= static_cast<int>(ready_.size()))
+		return nullptr;
+	return &slot_frames_[ready_[iIndex]];
 }
 
-bool MovieDecoder_FFMpeg::IsCurrentFrameReady() {
-	// We're displaying faster than decoding. Do not even try to display the frame.
-	if (display_frame_num_ >= static_cast<int>(frame_buffer_.size())) {
-		return false;
+void MovieDecoder_FFMpeg::PopFrame()
+{
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (ready_.empty())
+			return;
+		free_.push_back(ready_.front());
+		ready_.pop_front();
 	}
-	// If the whole movie is decoded, then the frame is definitely ready.
-	if (end_of_file_) {
-		return true;
-	}
+	cond_.notify_all();
+}
 
+void MovieDecoder_FFMpeg::SetLooping(bool bLoop)
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	loop_ = bLoop;
+}
 
-	std::lock_guard<std::mutex> lock(frame_buffer_[display_frame_num_]->lock);
-	if (frame_buffer_[display_frame_num_]->skip) {
-		LOG->Info("Frame %i not decoded, skipping...", display_frame_num_);
-		return true;
+void MovieDecoder_FFMpeg::Rewind()
+{
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		for (int iSlot : ready_)
+			free_.push_back(iSlot);
+		ready_.clear();
+		rewind_requested_ = true;
+		++generation_;
 	}
-	if (!frame_buffer_[display_frame_num_]->decoded) {
-		LOG->Info("Frame %i not decoded and was not skipped, total frames: %i", display_frame_num_, total_frames_);
+	cond_.notify_all();
+}
+
+void MovieDecoder_FFMpeg::DecodingThread()
+{
+	bool bLoopStart = false;
+	for (;;)
+	{
+		int iSlot, iGeneration;
+		{
+			std::unique_lock<std::mutex> lock(mutex_);
+			cond_.wait(lock, [this] {
+				return quit_ || rewind_requested_ || (!finished_ && !free_.empty());
+			});
+			if (quit_)
+				return;
+			if (rewind_requested_)
+			{
+				rewind_requested_ = false;
+				finished_ = false;
+				lock.unlock();
+				bLoopStart = false;
+				if (!SeekToStart())
+				{
+					lock.lock();
+					finished_ = true;
+					cond_.notify_all();
+				}
+				continue;
+			}
+			iSlot = free_.back();
+			free_.pop_back();
+			iGeneration = generation_;
+		}
+
+		int iRet = DecodeNextFrame();
+		if (iRet == 1 && !ConvertFrame(slot_pixels_[iSlot].data()))
+			iRet = -1;
+
+		std::unique_lock<std::mutex> lock(mutex_);
+		if (iRet != 1)
+			free_.push_back(iSlot);
+		if (iGeneration != generation_)
+		{
+			// Rewound while we were decoding; this frame is stale.
+			if (iRet == 1)
+				free_.push_back(iSlot);
+			continue;
+		}
+
+		if (iRet < 0)
+		{
+			failed_ = finished_ = true;
+			cond_.notify_all();
+			continue;
+		}
+
+		if (iRet == 0)
+		{
+			// End of the movie.  A single-frame movie just stays up.
+			if (!loop_ || frames_this_pass_ <= 1)
+			{
+				finished_ = true;
+				cond_.notify_all();
+				continue;
+			}
+			lock.unlock();
+			if (SeekToStart())
+			{
+				bLoopStart = true;
+			}
+			else
+			{
+				lock.lock();
+				finished_ = true;
+				cond_.notify_all();
+			}
+			continue;
+		}
+
+		MovieFrame& frame = slot_frames_[iSlot];
+		frame.fTimestamp = last_timestamp_;
+		frame.fDuration = frame_duration_;
+		frame.bLoopStart = bLoopStart;
+		bLoopStart = false;
+		ready_.push_back(iSlot);
+		first_frame_done_ = true;
+		cond_.notify_all();
 	}
-	return frame_buffer_[display_frame_num_]->decoded;
 }
 
 int MovieDecoder_FFMpeg::DecodeNextFrame()
 {
-	// Add in a new FrameBuffer entry, and lock it immediately
-	frame_buffer_.emplace_back(std::make_unique<FrameHolder>());
-	std::unique_lock<std::mutex> lock(frame_buffer_.back()->lock);
-	int status = SendPacketToBuffer();
-	if (status < 0) {
-		return status;
-	}
-	if (end_of_file_) {
-		// Release the mutex.
-		lock.unlock();
-
-		frame_buffer_.pop_back(); // Don't display an EoF frame.
-		// If we had to approximate the number of frames, set the actual
-		// total number of frames. This is benign even if we did have an
-		// accurate frame count at the start.
-		total_frames_ = frame_buffer_.size();
-	}
-	status = DecodePacketInBuffer();
-	if (first_frame_) {
-		first_frame_ = false;
-	}
-	return status;
-}
-
-int MovieDecoder_FFMpeg::DecodeMovie()
-{
-	using std::chrono::operator""ms;
-
-	// The first frame expected to be decoded and drawn already,
-	// that is handled by MovieTexture_Generic::Init().
-	int frame_num = 0;
-	while (!end_of_file_) {
-		// This wake up time could be tied to the RageTimer, but as it doesn't
-		// need to sync with other parts of ITGm, using chrono is fine.
-		// The 1ms time here is arbitrary, and means that the game will decode
-		// at a maximum speed of 1 frame per ms (or 1000 fps).
-		auto wake_up = std::chrono::steady_clock::now() + 1ms;
-
-		int status = DecodeNextFrame();
-
-		// If cancelled (quitting a song, scrolling the banner), or fatal error,
-		// stop decoding.
-		if (status < 0) {
-			return status;
-		}
-
-		frame_num++;
-
-		// This means when opening the file, less frames were detected than
-		// there actually are. Increment to keep up so we don't end the video
-		// early during display.
-		if (frame_num - 1 > total_frames_) {
-			total_frames_++;
-		}
-
-		std::this_thread::sleep_until(wake_up);
-	}
-	return 0;
-}
-
-int MovieDecoder_FFMpeg::SendPacketToBuffer()
-{
-	if (cancel_) {
-		return -2;
-	}
-	if (end_of_file_ > 0) {
-		return 0;
-	}
-
-	while (true)
+	int iErrors = 0;
+	for (;;)
 	{
-		int ret = avcodec::av_read_frame(av_format_context_, frame_buffer_.back()->packet);
-		/* XXX: why is avformat returning AVERROR_NOMEM on EOF? */
-		if (ret < 0)
+		int ret = avcodec::avcodec_receive_frame(av_stream_codec_, av_frame_);
+		if (ret == 0)
 		{
-			/* EOF. */
-			end_of_file_ = 1;
-			return 0;
-		}
-
-		if (frame_buffer_.back()->packet->stream_index == av_stream_->index)
-		{
-			current_packet_offset_ = 0;
+			// The first frame of each pass is shown at 0.
+			float fTime = last_timestamp_ + frame_duration_;
+			const std::int64_t pts = av_frame_->best_effort_timestamp;
+			if (pts != AV_NOPTS_VALUE)
+			{
+				if (base_pts_ == AV_NOPTS_VALUE)
+					base_pts_ = pts;
+				fTime = static_cast<float>((pts - base_pts_) * av_q2d(av_stream_->time_base));
+			}
+			if (frames_this_pass_ == 0)
+				fTime = 0;
+			last_timestamp_ = std::max(fTime, 0.0f);
+			++frames_this_pass_;
 			return 1;
 		}
-		/* It's not for the video stream; ignore it. */
-		avcodec::av_packet_unref(frame_buffer_.back()->packet);
-	}
-}
-
-int MovieDecoder_FFMpeg::DecodePacketInBuffer() {
-	if (cancel_) {
-		return -2;
-	}
-	if (end_of_file_ == 0 && current_packet_offset_ == -1) {
-		return 0; /* no packet */
-	}
-
-	while (end_of_file_ == 0 && current_packet_offset_ <= frame_buffer_.back()->packet->size)
-	{
-		/* If we have no data on the first frame, just return EOF; passing an empty packet
-		 * to avcodec_decode_video in this case is crashing it.  However, passing an empty
-		 * packet is normal with B-frames, to flush.  This may be unnecessary in newer
-		 * versions of avcodec, but I'm waiting until a new stable release to upgrade. */
-		if (frame_buffer_.back()->packet->size == 0 && first_frame_) {
-			return 0; /* eof */
-		}
-
-		/* Hack: we need to send size = 0 to flush frames at the end, but we have
-		 * to give it a buffer to read from since it tries to read anyway. */
-		frame_buffer_.back()->packet->data = frame_buffer_.back()->packet->size ? frame_buffer_.back()->packet->data : nullptr;
-		int len = frame_buffer_.back()->packet->size;
-		avcodec::avcodec_send_packet(av_stream_codec_, frame_buffer_.back()->packet);
-		int avcodec_return = avcodec::avcodec_receive_frame(av_stream_codec_, frame_buffer_.back()->frame);
-
-		if (len < 0)
+		if (ret == AVERROR_EOF)
+			return 0;
+		if (ret != AVERROR(EAGAIN))
 		{
-			LOG->Warn("avcodec_decode_video2 fatal error, packet size negative: %i", len);
-			return -1;
-		}
-
-		current_packet_offset_ += len;
-
-		if (avcodec_return != 0)
-		{
-			LOG->Warn(
-				"Frame number %i not successfully decoded into buffer. avcodec_receive_frame status: %i",
-				static_cast<int>(frame_buffer_.size() - 1),
-				avcodec_return);
+			// A bad frame; keep going unless the stream is hopeless.
+			if (++iErrors > 100)
+			{
+				LOG->Warn("Too many movie decoding errors; giving up");
+				return -1;
+			}
 			continue;
 		}
+		if (input_eof_)
+			return 0;
 
-		if (frame_buffer_.back()->frame->pkt_dts != AV_NOPTS_VALUE)
+		// The decoder wants more input.
+		if (!packet_pending_)
 		{
-			frame_buffer_.back()->frame_timestamp = (float)(frame_buffer_.back()->frame->pkt_dts * av_q2d(av_stream_->time_base));
+			ret = avcodec::av_read_frame(av_format_context_, av_packet_);
+			if (ret < 0)
+			{
+				// End of file: flush the frames the decoder is holding.
+				avcodec::avcodec_send_packet(av_stream_codec_, nullptr);
+				input_eof_ = true;
+				continue;
+			}
+			if (av_packet_->stream_index != av_stream_->index)
+			{
+				// It's not for the video stream; ignore it.
+				avcodec::av_packet_unref(av_packet_);
+				continue;
+			}
+			packet_pending_ = true;
 		}
-		else
+
+		ret = avcodec::avcodec_send_packet(av_stream_codec_, av_packet_);
+		if (ret == AVERROR(EAGAIN))
+			continue; // drain a frame first; the packet stays pending
+		packet_pending_ = false;
+		avcodec::av_packet_unref(av_packet_);
+		if (ret < 0 && ++iErrors > 100)
 		{
-			/* If the timestamp is zero, this frame is to be played at the
-			 * time of the last frame plus the length of the last frame. */
-			if (!first_frame_) {
-				frame_buffer_.back()->frame_timestamp += frame_buffer_[frame_buffer_.size() - 2]->frame_delay;
-			}
-			else {
-				frame_buffer_.back()->frame_timestamp = 0;
-			}
+			LOG->Warn("Too many movie decoding errors; giving up");
+			return -1;
 		}
-
-		// Length of this frame, only used as a fallback for getting the frame
-		// timestamp above.
-		frame_buffer_.back()->frame_delay = (float)av_q2d(av_stream_->time_base);
-		frame_buffer_.back()->frame_delay += frame_buffer_.back()->frame->repeat_pict * (frame_buffer_.back()->frame_delay * 0.5f);
-		frame_buffer_.back()->decoded = true;
-
-		return 1;
 	}
-
-	// This if statement means the packet did not decode correctly. This is not
-	// necessarily fatal for video playback, but out of caution the frame should
-	// be skipped.
-	if (!frame_buffer_.back()->decoded) {
-		frame_buffer_.back()->skip = true;
-	}
-
-	return 0; /* packet done */
 }
 
-bool MovieDecoder_FFMpeg::SkipNextFrame() {
-	if (display_frame_num_ > (total_frames_ - 1)) {
-		return true;
-	}
-	if (frame_buffer_[display_frame_num_]->skip) {
-		display_frame_num_++;
-		return true;
-	}
-	return false;
-}
-
-bool MovieDecoder_FFMpeg::GetFrame(RageSurface* pSurface)
+bool MovieDecoder_FFMpeg::ScaleFrame(avcodec::AVPixelFormat dstFormat, std::uint8_t* const dst[4], const int dstStride[4])
 {
-	avcodec::AVFrame pict;
-	pict.data[0] = (unsigned char*)pSurface->pixels;
-	pict.linesize[0] = pSurface->pitch;
-
-	/* XXX 1: Do this in one of the Open() methods instead?
-	 * XXX 2: The problem of doing this in Open() is that m_AVTexfmt is not
-	 * already initialized with its correct value.
-	 */
-	if (av_sws_context_ == nullptr)
+	const avcodec::AVFrame* pFrame = av_frame_;
+	const bool bReinit = av_sws_context_ == nullptr || sws_src_width_ != pFrame->width ||
+		sws_src_height_ != pFrame->height || sws_src_format_ != pFrame->format || sws_dst_format_ != dstFormat;
+	if (bReinit)
 	{
-		av_sws_context_ = avcodec::sws_getCachedContext(av_sws_context_,
-			GetWidth(), GetHeight(), av_stream_codec_->pix_fmt,
-			GetWidth(), GetHeight(), av_pixel_format_,
+		avcodec::sws_freeContext(av_sws_context_);
+		av_sws_context_ = avcodec::sws_getContext(
+			pFrame->width, pFrame->height, static_cast<avcodec::AVPixelFormat>(pFrame->format),
+			out_width_, out_height_, dstFormat,
 			kSwsFlags, nullptr, nullptr, nullptr);
 		if (av_sws_context_ == nullptr)
 		{
-			LOG->Warn("Cannot initialize sws conversion context for (%d,%d) %d->%d", GetWidth(), GetHeight(), av_stream_codec_->pix_fmt, av_pixel_format_);
+			LOG->Warn("Cannot initialize sws conversion context for (%d,%d) %d->%d",
+				pFrame->width, pFrame->height, pFrame->format, dstFormat);
 			return false;
 		}
+		sws_src_width_ = pFrame->width;
+		sws_src_height_ = pFrame->height;
+		sws_src_format_ = pFrame->format;
+		sws_dst_format_ = dstFormat;
+
+		// Use the movie's own color matrix and range.  YUV outputs keep the
+		// source's range, except YUYV422, whose shader expects limited range.
+		const int* pCoefficients = avcodec::sws_getCoefficients(bt709_ ? SWS_CS_ITU709 : SWS_CS_ITU601);
+		int iDstRange = 1;
+		if (dstFormat == avcodec::AV_PIX_FMT_NV12)
+			iDstRange = full_range_;
+		else if (dstFormat == avcodec::AV_PIX_FMT_YUYV422)
+			iDstRange = 0;
+		avcodec::sws_setColorspaceDetails(av_sws_context_, pCoefficients, full_range_,
+			pCoefficients, iDstRange, 0, 1 << 16, 1 << 16);
 	}
 
-	avcodec::sws_scale(av_sws_context_,
-		frame_buffer_[display_frame_num_]->frame->data, frame_buffer_[display_frame_num_]->frame->linesize, 0, GetHeight(),
-		pict.data, pict.linesize);
+	avcodec::sws_scale(av_sws_context_, pFrame->data, pFrame->linesize, 0, pFrame->height, dst, dstStride);
+	return true;
+}
 
-	// Don't advance the frame number past the (potential) end of the buffer.
-	// This can happen if display is outpacing decoding, or if we're at the
-	// end of file.
-	if (display_frame_num_ >= (total_frames_ - 1)) {
-		return end_of_file_;
+bool MovieDecoder_FFMpeg::ConvertFrame(std::uint8_t* pDest)
+{
+	if (out_yuv_ != PixelFormatYCbCr_YUV420)
+	{
+		std::uint8_t* dst[4] = { pDest, nullptr, nullptr, nullptr };
+		int dstStride[4] = { out_pitch_, 0, 0, 0 };
+		return ScaleFrame(av_pixel_format_, dst, dstStride);
 	}
-	display_frame_num_++;
-	return false;
+
+	/* Most movies are 4:2:0 already (MediaCodec gives NV12): copy the planes
+	 * straight into place.  Anything else goes through sws into NV12 first. */
+	const avcodec::AVFrame* pFrame = av_frame_;
+	const bool bSameSize = pFrame->width == out_width_ && pFrame->height == out_height_;
+	const std::uint8_t *pY, *pU = nullptr, *pV = nullptr, *pUV = nullptr;
+	int iYStride, iUStride = 0, iVStride = 0, iUVStride = 0;
+	switch (bSameSize ? pFrame->format : avcodec::AV_PIX_FMT_NONE)
+	{
+	case avcodec::AV_PIX_FMT_YUV420P:
+	case avcodec::AV_PIX_FMT_YUVJ420P:
+		pY = pFrame->data[0]; iYStride = pFrame->linesize[0];
+		pU = pFrame->data[1]; iUStride = pFrame->linesize[1];
+		pV = pFrame->data[2]; iVStride = pFrame->linesize[2];
+		break;
+	case avcodec::AV_PIX_FMT_NV12:
+		pY = pFrame->data[0]; iYStride = pFrame->linesize[0];
+		pUV = pFrame->data[1]; iUVStride = pFrame->linesize[1];
+		break;
+	default:
+		if (av_nv12_frame_ == nullptr)
+		{
+			av_nv12_frame_ = avcodec::av_frame_alloc();
+			av_nv12_frame_->format = avcodec::AV_PIX_FMT_NV12;
+			av_nv12_frame_->width = out_width_;
+			av_nv12_frame_->height = out_height_;
+			if (avcodec::av_frame_get_buffer(av_nv12_frame_, 0) < 0)
+			{
+				avcodec::av_frame_free(&av_nv12_frame_);
+				return false;
+			}
+		}
+		if (!ScaleFrame(avcodec::AV_PIX_FMT_NV12, av_nv12_frame_->data, av_nv12_frame_->linesize))
+			return false;
+		pY = av_nv12_frame_->data[0]; iYStride = av_nv12_frame_->linesize[0];
+		pUV = av_nv12_frame_->data[1]; iUVStride = av_nv12_frame_->linesize[1];
+		break;
+	}
+
+	// Each pair of luma rows is followed by a row of interleaved Cb/Cr.
+	const int iWidth = out_width_;
+	const int iChromaWidth = iWidth / 2;
+	for (int iPair = 0; iPair < out_height_ / 2; ++iPair)
+	{
+		std::uint8_t* pRow = pDest + static_cast<std::size_t>(iPair) * 3 * out_pitch_;
+		memcpy(pRow, pY + static_cast<std::ptrdiff_t>(iPair * 2) * iYStride, iWidth);
+		memcpy(pRow + out_pitch_, pY + static_cast<std::ptrdiff_t>(iPair * 2 + 1) * iYStride, iWidth);
+
+		std::uint8_t* pChroma = pRow + 2 * out_pitch_;
+		if (pUV != nullptr)
+		{
+			memcpy(pChroma, pUV + static_cast<std::ptrdiff_t>(iPair) * iUVStride, iWidth);
+		}
+		else
+		{
+			const std::uint8_t* pURow = pU + static_cast<std::ptrdiff_t>(iPair) * iUStride;
+			const std::uint8_t* pVRow = pV + static_cast<std::ptrdiff_t>(iPair) * iVStride;
+			for (int i = 0; i < iChromaWidth; ++i)
+			{
+				pChroma[i * 2] = pURow[i];
+				pChroma[i * 2 + 1] = pVRow[i];
+			}
+		}
+	}
+	return true;
+}
+
+bool MovieDecoder_FFMpeg::SeekToStart()
+{
+	std::int64_t iStart = av_stream_->start_time != AV_NOPTS_VALUE ? av_stream_->start_time : 0;
+	int ret = avcodec::av_seek_frame(av_format_context_, av_stream_->index, iStart, AVSEEK_FLAG_BACKWARD);
+	if (ret < 0)
+		ret = avcodec::av_seek_frame(av_format_context_, -1, 0, AVSEEK_FLAG_BYTE);
+	if (ret < 0)
+	{
+		LOG->Warn("Couldn't seek to the start of the movie; it won't loop");
+		return false;
+	}
+
+	avcodec::avcodec_flush_buffers(av_stream_codec_);
+	avcodec::av_packet_unref(av_packet_);
+	packet_pending_ = false;
+	input_eof_ = false;
+	base_pts_ = AV_NOPTS_VALUE;
+	last_timestamp_ = 0;
+	frames_this_pass_ = 0;
+	return true;
 }
 
 static RString averr_ssprintf(int err, const char* fmt, ...)
@@ -483,12 +651,9 @@ RString MovieDecoder_FFMpeg::Open(RString sFile)
 		av_format_context_->streams[stream_idx] == nullptr)
 		return "Couldn't find any video streams";
 	av_stream_ = av_format_context_->streams[stream_idx];
-	av_stream_codec_ = avcodec::avcodec_alloc_context3(nullptr);
-	if (avcodec::avcodec_parameters_to_context(av_stream_codec_, av_stream_->codecpar) < 0)
-		return ssprintf("Could not get context from parameters");
-
-	if (av_stream_codec_->codec_id == avcodec::AV_CODEC_ID_NONE)
-		return ssprintf("Unsupported codec %08x", av_stream_codec_->codec_tag);
+	const avcodec::AVCodecParameters* pParams = av_stream_->codecpar;
+	if (pParams->codec_id == avcodec::AV_CODEC_ID_NONE)
+		return ssprintf("Unsupported codec %08x", pParams->codec_tag);
 
 	RString sError = OpenCodec();
 	if (!sError.empty())
@@ -496,70 +661,178 @@ RString MovieDecoder_FFMpeg::Open(RString sFile)
 
 	LOG->Trace("Bitrate: %i", static_cast<int>(av_stream_codec_->bit_rate));
 	LOG->Trace("Codec pixel format: %s", avcodec::av_get_pix_fmt_name(av_stream_codec_->pix_fmt));
-	total_frames_ = av_stream_->nb_frames;
-	if (total_frames_ <= 0) {
-		// Sometimes we might not get a correct frame count.
-		// In that case, approximate and fix it later.
-		total_frames_ = av_format_context_->duration // microseconds
-			* (av_stream_->avg_frame_rate.num) / (av_stream_->avg_frame_rate.den) / (1000000);
-		LOG->Trace("Number of frames provided is inaccurate, estimating.");
+
+	const avcodec::AVRational rate = av_stream_->avg_frame_rate.num > 0 ? av_stream_->avg_frame_rate : av_stream_->r_frame_rate;
+	if (rate.num > 0 && rate.den > 0)
+		frame_duration_ = static_cast<float>(av_q2d(avcodec::av_inv_q(rate)));
+
+	const int iSourceWidth = av_stream_codec_->width;
+	const int iSourceHeight = av_stream_codec_->height;
+	if (iSourceWidth <= 0 || iSourceHeight <= 0)
+		return ssprintf("AVCodec (%s): invalid size %ix%i", sFile.c_str(), iSourceWidth, iSourceHeight);
+	source_width_ = iSourceWidth;
+	source_height_ = iSourceHeight;
+
+	// Untagged movies: assume HD is BT.709, as players generally do.
+	switch (pParams->color_space)
+	{
+	case avcodec::AVCOL_SPC_BT709:
+		bt709_ = true;
+		break;
+	case avcodec::AVCOL_SPC_BT470BG:
+	case avcodec::AVCOL_SPC_SMPTE170M:
+	case avcodec::AVCOL_SPC_FCC:
+		bt709_ = false;
+		break;
+	default:
+		bt709_ = iSourceWidth >= 1280 || iSourceHeight > 576;
+		break;
 	}
-	LOG->Trace("Number of frames detected: %i", total_frames_);
+	full_range_ = pParams->color_range == avcodec::AVCOL_RANGE_JPEG ||
+		av_stream_codec_->pix_fmt == avcodec::AV_PIX_FMT_YUVJ420P ||
+		av_stream_codec_->pix_fmt == avcodec::AV_PIX_FMT_YUVJ422P ||
+		av_stream_codec_->pix_fmt == avcodec::AV_PIX_FMT_YUVJ444P;
+
+	// Scale large movies down to what can actually be seen: enough to cover
+	// the whole screen, the most any background fit mode zooms.  Both axes
+	// matter; a portrait movie filling a landscape screen is zoomed to the
+	// screen's width.
+	const ActualVideoModeParams params = DISPLAY->GetActualVideoModeParams();
+	double fScreenWidth = std::max(params.width, 1);
+	double fScreenHeight = std::max(params.height, 1);
+	const int iMaxHeight = g_iMovieMaxHeight.Get();
+	const double fTargetHeight = std::max(iMaxHeight > 0 ? iMaxHeight : fScreenHeight, 480.0);
+	fScreenWidth *= fTargetHeight / fScreenHeight;
+	fScreenHeight = fTargetHeight;
+	double fScale = std::min(1.0, std::max(fScreenWidth / iSourceWidth, fScreenHeight / iSourceHeight));
+
+	const int iMaxTextureSize = DISPLAY->GetMaxTextureSize();
+	fScale = std::min(fScale, static_cast<double>(iMaxTextureSize) / iSourceHeight);
+	fScale = std::min(fScale, static_cast<double>(iMaxTextureSize) / iSourceWidth);
+	out_width_ = std::max(1, static_cast<int>(std::lrint(iSourceWidth * fScale)));
+	out_height_ = std::max(1, static_cast<int>(std::lrint(iSourceHeight * fScale)));
+	if (fScale < 1)
+		LOG->Trace("Scaling movie from %ix%i to %ix%i", iSourceWidth, iSourceHeight, out_width_, out_height_);
 
 	return RString();
 }
 
-RString MovieDecoder_FFMpeg::OpenCodec()
+bool MovieDecoder_FFMpeg::OpenCodecContext(const avcodec::AVCodec* pCodec)
 {
-	Init();
+	FreeCodecContext();
 
-	ASSERT(av_stream_ != nullptr);
-	if (av_stream_codec_->codec)
-		avcodec::avcodec_close(av_stream_codec_);
+	av_stream_codec_ = avcodec::avcodec_alloc_context3(pCodec);
+	if (av_stream_codec_ == nullptr)
+		return false;
+	if (avcodec::avcodec_parameters_to_context(av_stream_codec_, av_stream_->codecpar) < 0)
+	{
+		FreeCodecContext();
+		return false;
+	}
 
-	const avcodec::AVCodec* pCodec = avcodec::avcodec_find_decoder(av_stream_codec_->codec_id);
-	if (pCodec == nullptr)
-		return ssprintf("Couldn't find decoder %i", av_stream_codec_->codec_id);
-
+	av_stream_codec_->pkt_timebase = av_stream_->time_base;
 	av_stream_codec_->workaround_bugs = 1;
 	av_stream_codec_->idct_algo = FF_IDCT_AUTO;
 	av_stream_codec_->error_concealment = 3;
 
-	LOG->Trace("Opening codec %s", pCodec->name);
+	// Decode on several cores (0 = one thread per core).  Small movies, like
+	// song banners, don't need it, and every thread costs memory.
+	if (av_stream_->codecpar->width * av_stream_->codecpar->height >= 640 * 360)
+	{
+		av_stream_codec_->thread_count = 0;
+		av_stream_codec_->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+	}
+	else
+	{
+		av_stream_codec_->thread_count = 1;
+	}
 
+	LOG->Trace("Opening codec %s", pCodec->name);
 	int ret = avcodec::avcodec_open2(av_stream_codec_, pCodec, nullptr);
 	if (ret < 0)
-		return RString(averr_ssprintf(ret, "Couldn't open codec \"%s\"", pCodec->name));
-	ASSERT(av_stream_codec_->codec != nullptr);
+	{
+		LOG->Trace("%s", averr_ssprintf(ret, "Couldn't open codec \"%s\"", pCodec->name).c_str());
+		FreeCodecContext();
+		return false;
+	}
+	return true;
+}
 
+void MovieDecoder_FFMpeg::FreeCodecContext()
+{
+	if (av_stream_codec_ != nullptr)
+		avcodec::avcodec_free_context(&av_stream_codec_);
+}
+
+RString MovieDecoder_FFMpeg::OpenCodec()
+{
+	ASSERT(av_stream_ != nullptr);
+	const avcodec::AVCodecID id = av_stream_->codecpar->codec_id;
+
+#if defined(ANDROID)
+	// Software decoding HD video (in either orientation) is too much for many
+	// devices.  Smaller movies stay in software: starting a hardware decoder is slow, and
+	// there are only so many of them.
+	if (g_bMovieHardwareDecoding && av_stream_->codecpar->width * av_stream_->codecpar->height >= 1280 * 720)
+	{
+		const char* szHardwareDecoder = nullptr;
+		switch (id)
+		{
+		case avcodec::AV_CODEC_ID_H264: szHardwareDecoder = "h264_mediacodec"; break;
+		case avcodec::AV_CODEC_ID_HEVC: szHardwareDecoder = "hevc_mediacodec"; break;
+		case avcodec::AV_CODEC_ID_VP8: szHardwareDecoder = "vp8_mediacodec"; break;
+		case avcodec::AV_CODEC_ID_VP9: szHardwareDecoder = "vp9_mediacodec"; break;
+		case avcodec::AV_CODEC_ID_MPEG4: szHardwareDecoder = "mpeg4_mediacodec"; break;
+		case avcodec::AV_CODEC_ID_MPEG2VIDEO: szHardwareDecoder = "mpeg2_mediacodec"; break;
+		default: break;
+		}
+		const avcodec::AVCodec* pHardware = szHardwareDecoder ? avcodec::avcodec_find_decoder_by_name(szHardwareDecoder) : nullptr;
+		if (pHardware != nullptr)
+		{
+			static bool bJavaVMSet = false;
+			if (!bJavaVMSet)
+			{
+				avcodec::av_jni_set_java_vm(AndroidGlue::GetJavaVM(), nullptr);
+				bJavaVMSet = true;
+			}
+			if (OpenCodecContext(pHardware))
+				return RString();
+			LOG->Info("Hardware decoder %s unavailable; decoding in software", szHardwareDecoder);
+		}
+	}
+#endif
+
+	const avcodec::AVCodec* pCodec = avcodec::avcodec_find_decoder(id);
+	if (pCodec == nullptr)
+		return ssprintf("Couldn't find decoder %i", id);
+	if (!OpenCodecContext(pCodec))
+		return ssprintf("Couldn't open codec \"%s\"", pCodec->name);
 	return RString();
 }
 
 void MovieDecoder_FFMpeg::Close()
 {
-	if (av_stream_ && av_stream_codec_->codec)
 	{
-		avcodec::avcodec_close(av_stream_codec_);
-		av_stream_ = nullptr;
+		std::lock_guard<std::mutex> lock(mutex_);
+		quit_ = true;
 	}
+	cond_.notify_all();
+	if (thread_.joinable())
+		thread_.join();
 
-	if (av_format_context_)
+	if (av_sws_context_ != nullptr)
 	{
+		avcodec::sws_freeContext(av_sws_context_);
+		av_sws_context_ = nullptr;
+	}
+	avcodec::av_frame_free(&av_nv12_frame_);
+	avcodec::av_frame_free(&av_frame_);
+	avcodec::av_packet_free(&av_packet_);
+	FreeCodecContext();
+	av_stream_ = nullptr;
+
+	if (av_format_context_ != nullptr)
 		avcodec::avformat_close_input(&av_format_context_);
-		av_format_context_ = nullptr;
-	}
-
-	Init();
-}
-
-void MovieDecoder_FFMpeg::Rewind()
-{
-	display_frame_num_ = 0;
-}
-
-RageSurface* MovieDecoder_FFMpeg::CreateCompatibleSurface(int iTextureWidth, int iTextureHeight, bool bPreferHighColor, MovieDecoderPixelFormatYCbCr& fmtout)
-{
-	return RageMovieTextureDriver_FFMpeg::AVCodecCreateCompatibleSurface(iTextureWidth, iTextureHeight, bPreferHighColor, *ConvertValue<int>(&av_pixel_format_), fmtout);
 }
 
 MovieTexture_FFMpeg::MovieTexture_FFMpeg(RageTextureID ID) :

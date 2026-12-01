@@ -5,8 +5,12 @@
 
 #include "MovieTexture_Generic.h"
 
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <mutex>
+#include <thread>
+#include <vector>
 
 struct RageSurface;
 
@@ -22,37 +26,9 @@ namespace avcodec
 };
 
 #define STEPMANIA_FFMPEG_BUFFER_SIZE 4096
-static const int kSwsFlags = SWS_BICUBIC; // XXX: Reasonable default?
-
-struct FrameHolder {
-	avcodec::AVFrame* frame = avcodec::av_frame_alloc();
-	avcodec::AVPacket* packet = avcodec::av_packet_alloc();
-	float frame_timestamp = 0;
-	float frame_delay = 0;
-	bool decoded = false;
-	bool skip = false;
-	std::mutex lock; // Protects the frame as it's being initialized.
-
-	FrameHolder() = default;
-
-	FrameHolder(const FrameHolder& fh) {
-		avcodec::av_frame_ref(frame, fh.frame);
-		avcodec::av_packet_ref(packet, fh.packet);
-		frame_timestamp = fh.frame_timestamp;
-		frame_delay = fh.frame_delay;
-		decoded = fh.decoded;
-		skip = fh.skip;
-	}
-
-	~FrameHolder() {
-		if (packet != nullptr) {
-			avcodec::av_packet_free(&packet);
-		}
-		if (frame != nullptr) {
-			avcodec::av_frame_free(&frame);
-		}
-	}
-};
+// Scaling happens on the decoding thread, but it still competes with the game
+// for CPU; bilinear is plenty for downscaling a movie.
+static const int kSwsFlags = SWS_BILINEAR;
 
 class MovieTexture_FFMpeg : public MovieTexture_Generic
 {
@@ -77,78 +53,90 @@ public:
 
 	RString Open(RString sFile);
 	void Close();
+
+	RageSurface* CreateCompatibleSurface(bool bPreferHighColor, MovieDecoderPixelFormatYCbCr& fmtout);
+	int GetWidth() const { return out_width_; }
+	int GetHeight() const { return out_height_; }
+	int GetSourceWidth() const { return source_width_; }
+	int GetSourceHeight() const { return source_height_; }
+	void GetYUVColorInfo(bool& bBT709, bool& bFullRange) const;
+
+	bool Start();
+	MovieFrame* PeekFrame(int iIndex);
+	void PopFrame();
+	void SetLooping(bool bLoop);
 	void Rewind();
 
-	// This draws a frame from the buffer onto the provided RageSurface.
-	// Returns true if returning the last frame in the movie.
-	bool GetFrame(RageSurface* pOut);
-	int DecodeFrame(float fTargetTime);
+private:
+	RString OpenCodec();
+	bool OpenCodecContext(const avcodec::AVCodec* pCodec);
+	void FreeCodecContext();
 
-	// Decode a single frame.  Return -2 on cancel, -1 on error, 0 on EOF, 1 if we have a frame.
+	// Everything below runs on the decoding thread.
+	void DecodingThread();
+
+	// Decode the next frame into av_frame_.
+	// Returns 1 on success, 0 on EOF, -1 on fatal error.
 	int DecodeNextFrame();
 
-	// Decode the entire movie.
-	// If we let this decode as fast as possible, it could come at the expense
-	// of gameplay performance. Since dropping frames is undesirable, an
-	// artificial rate limit is introduced.
-	//
-	// Given that most movies will display at 30fps or 60fps, decoding at a
-	// speed of 1000fps should be more than sufficient to ensure we never
-	// run behind. This rate limiting is only needed in case stepmania is
-	// running on a low performance machine, or the movie is REALLY long.
-	//
-	// Returns 0 on success, -1 on fatal error, -2 on cancel.
-	int DecodeMovie();
-	bool IsCurrentFrameReady();
+	// Convert av_frame_ into a buffer laid out like the output surface.
+	bool ConvertFrame(std::uint8_t* pDest);
+	bool ScaleFrame(avcodec::AVPixelFormat dstFormat, std::uint8_t* const dst[4], const int dstStride[4]);
 
-	int GetWidth() const { return av_stream_codec_->width; }
-	int GetHeight() const { return av_stream_codec_->height; }
+	bool SeekToStart();
 
-	RageSurface* CreateCompatibleSurface(int iTextureWidth, int iTextureHeight, bool bPreferHighColor, MovieDecoderPixelFormatYCbCr& fmtout);
+	avcodec::AVFormatContext* av_format_context_ = nullptr;
+	avcodec::AVStream* av_stream_ = nullptr;
+	avcodec::AVCodecContext* av_stream_codec_ = nullptr;
+	avcodec::AVPacket* av_packet_ = nullptr;
+	avcodec::AVFrame* av_frame_ = nullptr;
+	avcodec::SwsContext* av_sws_context_ = nullptr;
+	int sws_src_width_ = 0, sws_src_height_ = 0, sws_src_format_ = -1;
+	avcodec::AVPixelFormat sws_dst_format_ = avcodec::AV_PIX_FMT_NONE;
+	// NV12 staging frame for sources that can't be copied directly.
+	avcodec::AVFrame* av_nv12_frame_ = nullptr;
+	unsigned char* av_buffer_ = nullptr;
+	avcodec::AVIOContext* av_io_context_ = nullptr;
 
-	float GetTimestamp() const;
+	// Output format, chosen by CreateCompatibleSurface.
+	MovieDecoderPixelFormatYCbCr out_yuv_ = PixelFormatYCbCr_Invalid;
+	avcodec::AVPixelFormat av_pixel_format_ = avcodec::AV_PIX_FMT_NONE;
+	int source_width_ = 0;
+	int source_height_ = 0;
+	int out_width_ = 0;
+	int out_height_ = 0;
+	int out_pitch_ = 0;
+	int out_rows_ = 0;
+	bool bt709_ = false;
+	bool full_range_ = false;
 
-	void Cancel() { cancel_ = true; };
+	// Decoder state.
+	bool packet_pending_ = false;
+	bool input_eof_ = false;
+	std::int64_t base_pts_;
+	float last_timestamp_ = 0;
+	float frame_duration_ = 1.0f / 30;
+	int frames_this_pass_ = 0;
 
-	// If the next frame to display had an issue decoding, skip it.
-	bool SkipNextFrame();
+	// The frame queue.  Slots cycle between free_ and ready_; the main thread
+	// only touches ready_ slots, the decoding thread only free ones.
+	static const int kNumSlots = 4;
+	std::vector<std::uint8_t> slot_pixels_[kNumSlots];
+	MovieFrame slot_frames_[kNumSlots];
+	std::deque<int> ready_;
+	std::vector<int> free_;
 
-private:
-	void Init();
-	RString OpenCodec();
-
-	// Read a packet and send it to our frame data buffer.
-	// Returns -2 on cancel, -1 on error, 0 on EOF, 1 on OK.
-	int SendPacketToBuffer();
-
-	// Decode frame data from the packet in the buffer.
-	// Returns -2 on cancel, -1 on error, 0 if the packet is finished.
-	int DecodePacketInBuffer();
-
-	avcodec::AVStream* av_stream_;
-	avcodec::AVPixelFormat av_pixel_format_;	/* pixel format of output surface */
-	avcodec::SwsContext* av_sws_context_;
-	avcodec::AVCodecContext* av_stream_codec_;
-
-	avcodec::AVFormatContext* av_format_context_;
-	int display_frame_num_;
-	int total_frames_; // Total number of frames in the movie.
-
-	unsigned char* av_buffer_;
-	avcodec::AVIOContext* av_io_context_;
-
-	// The movie buffer.
-	std::vector<std::unique_ptr<FrameHolder>> frame_buffer_;
-
-	int current_packet_offset_;
-
-	// 0 = no EOF
-	// 1 = EOF while decoding
-	int end_of_file_;
-
-	// If true, received a cancel signal from the MovieTexture.
-	bool cancel_ = false;
-	bool first_frame_ = true;
+	std::thread thread_;
+	std::mutex mutex_;
+	std::condition_variable cond_;
+	// Protected by mutex_:
+	bool quit_ = false;
+	bool loop_ = true;
+	bool rewind_requested_ = false;
+	bool finished_ = false;		// reached the end and isn't looping
+	bool failed_ = false;
+	bool first_frame_done_ = false;
+	int generation_ = 0;		// bumped by Rewind() to discard stale frames
 };
 
 static struct AVPixelFormat_t
