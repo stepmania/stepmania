@@ -136,6 +136,13 @@ if(SM_NATIVE_GLES2)
   target_compile_definitions("${SM_EXE_NAME}" PRIVATE SM_NATIVE_GLES2)
 endif()
 
+# 32-bit Linux (e.g. Raspberry Pi OS armhf): 64-bit file offsets and inode
+# numbers, for files over 2 GB and for readdir() on filesystems whose inode
+# numbers or directory offsets don't fit in 32 bits.
+if(LINUX AND NOT ANDROID AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+  target_compile_definitions("${SM_EXE_NAME}" PRIVATE _FILE_OFFSET_BITS=64)
+endif()
+
 # For Apple Clang, CMAKE_<LANG>_COMPILER_ID will be set to AppleClang instead of Clang.
 if (POLICY CMP0025)
   cmake_policy(SET CMP0025 NEW)
@@ -163,6 +170,8 @@ if(WITH_SSE2)
     set(SM_COMPILE_FLAGS "${SM_COMPILE_FLAGS} -msse2")
   elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
     set(SM_COMPILE_FLAGS "${SM_COMPILE_FLAGS} -mtune=cortex-a72")
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+    # 32-bit ARM: the toolchain chooses the FPU/NEON flags.
   else()
     message("Unrecognized host processor type")
   endif()
@@ -332,6 +341,9 @@ else() # Linux
     elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
       message("Host processor is 64bit ARM")
       target_compile_definitions("${SM_EXE_NAME}" PRIVATE CPU_AARCH64)
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+      message("Host processor is 32bit ARM")
+      target_compile_definitions("${SM_EXE_NAME}" PRIVATE CPU_ARM)
     else()
       message("Unrecognized host processor type")
     endif()
@@ -570,7 +582,9 @@ else()
   if(LINUX)
     install(FILES "${SM_ROOT_DIR}/stepmania.desktop"
             DESTINATION "${SM_INSTALL_DESTINATION}")
-    install(PROGRAMS "${SM_ROOT_DIR}/Installer/setup.sh" DESTINATION ".")
+    if(EXISTS "${SM_ROOT_DIR}/Installer/setup.sh")
+      install(PROGRAMS "${SM_ROOT_DIR}/Installer/setup.sh" DESTINATION ".")
+    endif()
   endif()
 endif()
 install(DIRECTORY "${SM_ROOT_DIR}/Announcers"

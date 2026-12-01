@@ -400,7 +400,7 @@ void GetSignalBacktraceContext( BacktraceContext *ctx, const ucontext_t *uc )
 	ctx->sp = (void *) uc->uc_mcontext.gregs[REG_RSP];
 	ctx->pid = GetCurrentThreadId();
 }
-#elif defined(CPU_AARCH64)
+#elif defined(CPU_AARCH64) || defined(CPU_ARM)
 void GetSignalBacktraceContext( BacktraceContext *ctx, const ucontext_t *uc )
 {
 	// NYI

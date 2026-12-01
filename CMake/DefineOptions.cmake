@@ -96,4 +96,8 @@ else()
 endif()
 
 option(WITH_MINIMAID "Build with Minimaid support." ON)
+# libmmmagic only comes prebuilt for x86 Linux (extern/libmmmagic).
+if(LINUX AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86|i[3-6]86|amd64|AMD64")
+  set(WITH_MINIMAID OFF CACHE BOOL "Minimaid's library is only available for x86." FORCE)
+endif()
 
