@@ -1,8 +1,19 @@
-# Borrowed from http://stackoverflow.com/a/3323227/445373
-function(sm_list_replace container index newvalue)
-  list(INSERT ${container} ${index} ${newvalue})
-  math(EXPR __INDEX "${index} + 1")
-  list(REMOVE_AT ${container} ${__INDEX})
+# Native macOS builds often leave CMAKE_OSX_ARCHITECTURES empty; FFmpeg and
+# packaging require arm64 or x86_64 explicitly.
+function(sm_normalize_osx_architectures)
+  if(CMAKE_OSX_ARCHITECTURES)
+    return()
+  endif()
+
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    set(CMAKE_OSX_ARCHITECTURES "arm64"
+        CACHE STRING "Build architectures for macOS" FORCE)
+    message(STATUS "Detected native macOS architecture: arm64")
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    set(CMAKE_OSX_ARCHITECTURES "x86_64"
+        CACHE STRING "Build architectures for macOS" FORCE)
+    message(STATUS "Detected native macOS architecture: x86_64")
+  endif()
 endfunction()
 
 function(sm_append_simple_target_property target property str)
@@ -13,31 +24,6 @@ function(sm_append_simple_target_property target property str)
                           PROPERTIES ${property} "${current_property}")
   else()
     set_target_properties(${target} PROPERTIES ${property} ${str})
-  endif()
-endfunction()
-
-# Borrowed from http://stackoverflow.com/a/7172941/445373 TODO: Upgrade to cmake
-# 3.x so that this function is not needed.
-function(sm_join values glue output)
-  string(REPLACE ";"
-                 "${glue}"
-                 _TMP_STR
-                 "${values}")
-  set(${output} "${_TMP_STR}" PARENT_SCOPE)
-endfunction()
-
-function(sm_add_compile_definition target def)
-  sm_append_simple_target_property(${target} COMPILE_DEFINITIONS ${def})
-endfunction()
-
-function(sm_add_compile_flag target flag)
-  get_target_property(current_property ${target} COMPILE_FLAGS)
-  if(current_property)
-    set(current_property "${current_property} ${flag}")
-    set_target_properties(${target}
-                          PROPERTIES COMPILE_FLAGS "${current_property}")
-  else()
-    set_target_properties(${target} PROPERTIES COMPILE_FLAGS ${flag})
   endif()
 endfunction()
 
@@ -59,13 +45,11 @@ endfunction()
 function(disable_project_warnings projectName)
   if(NOT WITH_EXTERNAL_WARNINGS)
     if(MSVC)
-      sm_add_compile_flag(${projectName} "/W0")
-    elseif(APPLE)
-      set_target_properties(
-        ${projectName}
-        PROPERTIES XCODE_ATTRIBUTE_GCC_WARN_INHIBIT_ALL_WARNINGS "YES")
+      target_compile_options(${projectName} PRIVATE "/W0")
+    elseif(CMAKE_GENERATOR STREQUAL Xcode)
+      set_property(TARGET ${projectName} PROPERTY XCODE_ATTRIBUTE_GCC_WARN_INHIBIT_ALL_WARNINGS "YES")
     else()
-      set_target_properties(${projectName} PROPERTIES COMPILE_FLAGS "-w")
+      target_compile_options(${projectName} PRIVATE "-w")
     endif()
   endif()
 endfunction()
@@ -98,37 +82,5 @@ macro(check_compile_features
         set(${TARGET_VAR} "" CACHE INTERNAL "${GREETER}")
       endif()
     endif()
-  endif()
-endmacro()
-
-# Borrowed from http://stackoverflow.com/q/10113017
-macro(configure_msvc_runtime)
-  if(MSVC)
-    # Get the compiler options generally used.
-    list(APPEND COMPILER_VARIABLES
-                CMAKE_C_FLAGS_DEBUG
-                CMAKE_C_FLAGS_MINSIZEREL
-                CMAKE_C_FLAGS_RELEASE
-                CMAKE_C_FLAGS_RELWITHDEBINFO
-                CMAKE_CXX_FLAGS_DEBUG
-                CMAKE_CXX_FLAGS_MINSIZEREL
-                CMAKE_CXX_FLAGS_RELEASE
-                CMAKE_CXX_FLAGS_RELWITHDEBINFO)
-    if(WITH_STATIC_LINKING)
-      set(TO_REPLACE "/MD")
-      set(REPLACE_WITH "/MT")
-    else()
-      set(TO_REPLACE "/MT")
-      set(REPLACE_WITH "/MD")
-    endif()
-    foreach(COMPILER_VARIABLE ${COMPILER_VARIABLES})
-      if(${COMPILER_VARIABLE} MATCHES "${TO_REPLACE}")
-        string(REGEX
-               REPLACE "${TO_REPLACE}"
-                       "${REPLACE_WITH}"
-                       ${COMPILER_VARIABLE}
-                       "${${COMPILER_VARIABLE}}")
-      endif()
-    endforeach()
   endif()
 endmacro()

@@ -16,7 +16,13 @@ extern "C" int sm_main( int argc, char *argv[] );
 // CGFlushDrawable() performs a glFlush() and the docs say not to call glFlush()
 #define NO_GL_FLUSH
 
+#if defined(__aarch64__) || defined(__arm64__)
+#define CPU_AARCH64
+#elif defined(__x86_64__)
+#define CPU_X86_64
+#elif defined(__i386__)
 #define CPU_X86
+#endif
 #ifndef BACKTRACE_METHOD_X86_DARWIN
 #define BACKTRACE_METHOD_X86_DARWIN
 #endif
@@ -28,12 +34,6 @@ extern "C" int sm_main( int argc, char *argv[] );
 #ifndef __MACOSX__
 # define __MACOSX__
 #endif
-
-#include <libkern/OSByteOrder.h>
-#define ArchSwap32(n) OSSwapInt32((n))
-#define ArchSwap24(n) (ArchSwap32((n)) >> 8)
-#define ArchSwap16(n) OSSwapInt16((n))
-#define HAVE_BYTE_SWAPS
 
 #endif
 
