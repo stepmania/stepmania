@@ -256,7 +256,8 @@ elseif(MACOSX)
   find_library(MAC_FRAME_COREVIDEO CoreVideo ${CMAKE_SYSTEM_FRAMEWORK_PATH} REQUIRED)
   find_library(MAC_FRAME_VIDEOTOOLBOX VideoToolbox ${CMAKE_SYSTEM_FRAMEWORK_PATH} REQUIRED)
 
-  if(NOT YASM_FOUND AND NOT NASM_FOUND)
+  # NASM and YASM assemble x86 code; the arm64 FFmpeg build uses Clang.
+  if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" AND NOT YASM_FOUND AND NOT NASM_FOUND)
     message(FATAL_ERROR
       "Neither NASM nor YASM were found. Please install at least one of them."
     )
