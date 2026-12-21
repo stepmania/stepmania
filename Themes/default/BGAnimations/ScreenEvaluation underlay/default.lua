@@ -406,10 +406,11 @@ end;
 t[#t+1] = StandardDecorationFromFileOptional("LifeDifficulty","LifeDifficulty");
 t[#t+1] = StandardDecorationFromFileOptional("TimingDifficulty","TimingDifficulty");
 
-if gameplay_pause_count > 0 then
+local pauseCount = tonumber(gameplay_pause_count) or 0
+if pauseCount > 0 then
 	t[#t+1]= Def.BitmapText{
 		Font= "Common Italic Condensed",
-		Text= THEME:GetString("PauseMenu", "pause_count") .. ": " .. gameplay_pause_count,
+		Text= THEME:GetString("PauseMenu", "pause_count") .. ": " .. pauseCount,
 		InitCommand=cmd(x,SCREEN_CENTER_X;y,SCREEN_CENTER_Y-130;shadowlength,1;maxwidth,140);
 		OnCommand=function(self)
 			self:diffuse(color("#FF0000")):diffusebottomedge(color("#512232")):zoom(0.8);

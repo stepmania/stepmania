@@ -4,7 +4,7 @@ local function ShowProtiming()
   if GAMESTATE:IsDemonstration() then
     return false
   else
-    return GetUserPrefB("UserPrefProtiming" .. ToEnumShortString(player));
+    return GetUserPrefB("UserPrefProtiming" .. ToEnumShortString(player)) == true;
   end
 end;
 local bShowProtiming = ShowProtiming();
